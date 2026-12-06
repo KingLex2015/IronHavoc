@@ -40,8 +40,9 @@ const MODES = {
   dday: { name: 'D-DAY', desc: '50 vs 50 on Normandy. Pick your role: storm the beach by boat, drop in by parachute, or fly a fighter and bomb. Hold flags A to E. First to 500.', teams: true, map: 'normandy' },
   br: { name: 'BATTLE ROYALE', desc: 'Jump from the plane onto Kestrel Island with your loadout. Everyone you play with is in your squad. Bots fill the lobby to 24. The gas closes in: redeploy until the final circles, then the last squad standing wins.', teams: true, map: 'island' },
   inf: { name: 'INFECTED',   desc: 'One slow zombie with a knife. Survivors are fast. Everyone it kills turns. Survive 5 minutes.', teams: true },
+  veh: { name: 'VEHICLE WARFARE', desc: '8 vs 8 on Red Mesa with nobody on foot. Drive a battle tank or attack buggy, fly a prop fighter or strike jet. Run enemies over, shell them, dogfight. Every kill scores: first to 50.', teams: true, map: 'mesa' },
 };
-const TEAM_NAMES = { br: ['YOUR SQUAD', 'ENEMY'], dday: ['ALLIES', 'AXIS'], dom: ['RANGERS', 'SPECTRE'], hp: ['RANGERS', 'SPECTRE'], inf: ['SURVIVORS', 'INFECTED'] };
+const TEAM_NAMES = { br: ['YOUR SQUAD', 'ENEMY'], dday: ['ALLIES', 'AXIS'], dom: ['RANGERS', 'SPECTRE'], hp: ['RANGERS', 'SPECTRE'], inf: ['SURVIVORS', 'INFECTED'], veh: ['SCORPIONS', 'COBRAS'] };
 const TEAM_COLORS = ['#4aa3ff', '#ff4a3d'];
 const ZOMBIE_GREEN = '#8fdc3a';
 const INF_SURVIVOR_SPEED = 1.18; // Infected: survivors get a speed boost, zombies are slowed by the knife's move value
@@ -51,9 +52,10 @@ const isDom = (mode) => mode === 'dom' || mode === 'dday';
 const domR = (mode) => (mode === 'dday' ? DDAY_R : DOM_R);
 
 
-const settings = Object.assign({ fx: true, sens: 1, fov: 80, vol: 0.7, name: '', loadout: 'assault', char: 'bulwark', offMap: 'harbor', offMode: 'ffa', offBots: 5, offDiff: 'normal', ddayRole: 'random' },
-  (() => { try { return JSON.parse(localStorage.getItem('frontline-settings')) || {}; } catch { return {}; } })());
-function saveSettings() { try { localStorage.setItem('frontline-settings', JSON.stringify(settings)); } catch {} }
+const settings = Object.assign({ fx: true, sens: 1, fov: 80, vol: 0.7, name: '', loadout: 'assault', char: 'bulwark', offMap: 'harbor', offMode: 'ffa', offBots: 5, offDiff: 'normal', ddayRole: 'random', vehKind: 'tank' },
+  // Saved under the game's old name (FRONTLINE) before it became IRON HAVOC: picked up once, then saved under the new key.
+  (() => { try { return JSON.parse(localStorage.getItem('ironhavoc-settings') || localStorage.getItem('frontline-settings')) || {}; } catch { return {}; } })());
+function saveSettings() { try { localStorage.setItem('ironhavoc-settings', JSON.stringify(settings)); } catch {} }
 
 /* ============================ RENDERER ============================ */
 
@@ -1272,15 +1274,18 @@ function buildColliderGrid() {
 }
 // Every collider whose grid cells touch the given x/z rectangle, each listed once.
 function collidersIn(x0, z0, x1, z1) {
-  const out = [], stamp = ++colStamp;
-  for (let i = Math.floor(Math.min(x0, x1) / GRID); i <= Math.floor(Math.max(x0, x1) / GRID); i++) {
-    for (let j = Math.floor(Math.min(z0, z1) / GRID); j <= Math.floor(Math.max(z0, z1) / GRID); j++) {
+  const out = [], stamp = ++colStamp, lim = Math.ceil((mapHalf + 600) / GRID);
+  // Clamped to the map (plus a wide margin), so a stray huge coordinate can't loop for ever.
+  const i1 = Math.min(lim, Math.floor(Math.max(x0, x1) / GRID)), j0 = Math.max(-lim, Math.floor(Math.min(z0, z1) / GRID)), j1 = Math.min(lim, Math.floor(Math.max(z0, z1) / GRID));
+  for (let i = Math.max(-lim, Math.floor(Math.min(x0, x1) / GRID)); i <= i1; i++) {
+    for (let j = j0; j <= j1; j++) {
       const list = colGrid.get(cellKey(i, j));
       if (!list) continue;
       for (const c of list) if (c._s !== stamp) { c._s = stamp; out.push(c); }
     }
   }
   for (const k of tanks) if (k.driver !== null && k !== P.tank) out.push(k.box);
+  for (const v of vehicles) if (v.box !== colIgnore && v.box.max.x > Math.min(x0, x1) && v.box.min.x < Math.max(x0, x1) && v.box.max.z > Math.min(z0, z1) && v.box.min.z < Math.max(z0, z1)) out.push(v.box);
   return out;
 }
 const collidersNear = (x, z, r) => collidersIn(x - r, z - r, x + r, z + r);
@@ -1399,6 +1404,7 @@ function loadMap(id) {
   clearEffects();
   clearGrenades();
   clearObjectives();
+  clearAllVeh();
 }
 
 /* ============================== AUDIO ============================== */
@@ -2037,7 +2043,7 @@ function makeOperator(charId) {
 
 // A professionally made, skinned and animated soldier (Mixamo, from the three.js
 // examples). Until it has downloaded, players use the simpler built-in operators.
-const SOLDIER_URL = 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/models/gltf/Soldier.glb';
+const SOLDIER_URL = window.IRONHAVOC_SOLDIER || 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/models/gltf/Soldier.glb';
 // Per-operator colour grade multiplied over the uniform texture.
 const REAL_TINT = { bulwark: 0xa9b6c4, viper: 0xe2c690, wraith: 0x9fb07a, hawk: 0x6e6660 };
 // Mixamo characters bundled with the game, one per operator. Any that is missing
@@ -2285,7 +2291,7 @@ function ensureRemote(info) {
     rp = { id: info.id, name: info.name, look: '', target: new V3(), yaw: 0, tyaw: 0, pitch: 0, crouch: false, crouchT: 0, speed: 0, phase: 0, alive: false, deadT: -1, lastShot: -1e9, has: false, flashT: 0, tag: null, group: null };
     remotes.set(info.id, rp);
   }
-  const dday = (match?.mode ?? room?.mode) === 'dday';
+  const dday = ['dday', 'veh'].includes(match?.mode ?? room?.mode);
   const char = dday ? `trooper${info.team === 1 ? 1 : 0}` : CHARACTERS[info.char] ? info.char : CHAR_IDS[info.id % CHAR_IDS.length];
   if (rp.char !== char) setBody(rp, char);
   rp.name = info.name;
@@ -2329,6 +2335,7 @@ function applyLook(rp) {
 function removeRemote(id) {
   const rp = remotes.get(id);
   if (!rp) return;
+  dropVeh(rp, false);
   playersGroup.remove(rp.group);
   remotes.delete(id);
 }
@@ -2338,9 +2345,10 @@ function setRemoteAlive(rp, alive) {
   else rp.deadT = 0;
 }
 function updateRemotes(dt, now) {
-  const dday = isDday() || isBr();
+  const dday = isDday() || isBr(), veh = isVeh();
   for (const rp of remotes.values()) {
     if (!rp.alive) {
+      if (rp.vm) { dropVeh(rp, true); rp.group.visible = false; }
       if (rp.deadT >= 0 && rp.group.visible) {
         rp.deadT += dt;
         rp.group.rotation.x = Math.min(1, rp.deadT / 0.45) * Math.PI / 2;
@@ -2356,6 +2364,11 @@ function updateRemotes(dt, now) {
     dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     rp.yaw += dy * k;
     rp.group.rotation.y = rp.yaw;
+    if (veh) {
+      setVehForm(rp, rp.formWant || FORM.tank);
+      poseRemoteVeh(rp, dt);
+      continue;
+    }
     if (dday) {
       setForm(rp, rp.formWant ?? FORM.ground);
       if (rp.form === FORM.ride) { rp.group.visible = false; continue; }
@@ -2407,6 +2420,7 @@ function aliveHitboxes() {
   const arr = [];
   for (const rp of remotes.values()) {
     if (!rp.alive || !rp.has || !rp.group.visible || !isEnemy(rp.id)) continue;
+    if (isVeh()) { if (rp.vm?.hit) arr.push(rp.vm.hit); continue; }
     if (rp.form === FORM.tank) continue;
     if (rp.form === FORM.plane && rp.plane) arr.push(rp.plane.userData.hit); else arr.push(...rp.hitboxes);
   }
@@ -2425,24 +2439,25 @@ const fragMat = new THREE.MeshStandardMaterial({ color: 0x3a4a2a, roughness: 0.6
 const smokeCanMat = new THREE.MeshStandardMaterial({ color: 0x8a8f94, roughness: 0.5, metalness: 0.4 });
 const smokeTex = radialTex([[0, 'rgba(225,225,225,0.95)'], [0.45, 'rgba(205,205,205,0.6)'], [1, 'rgba(190,190,190,0)']]);
 
-function grenadeInSolid(p) {
+function grenadeInSolid(p, ignore) {
   if (p.y < 0.07) return true;
   for (const b of collidersNear(p.x, p.z, 1)) {
-    if (p.x > b.min.x - 0.07 && p.x < b.max.x + 0.07 && p.y > b.min.y - 0.07 && p.y < b.max.y + 0.07 && p.z > b.min.z - 0.07 && p.z < b.max.z + 0.07) return true;
+    if (b !== ignore && p.x > b.min.x - 0.07 && p.x < b.max.x + 0.07 && p.y > b.min.y - 0.07 && p.y < b.max.y + 0.07 && p.z > b.min.z - 0.07 && p.z < b.max.z + 0.07) return true;
   }
   return false;
 }
-function spawnGrenade(kind, owner, pos, vel) {
+// o: { w: weapon name for the kill feed, spec: blast size and damage, ignore: a box it flies out of (the tank that fired it) }.
+function spawnGrenade(kind, owner, pos, vel, o = {}) {
   const mesh = kind === 'bomb' ? new THREE.Mesh(bombGeo, bombMat) : new THREE.Mesh(kind === 'frag' ? fragGeo : smokeCanGeo, kind === 'frag' ? fragMat : smokeCanMat);
   mesh.castShadow = true;
   mesh.position.copy(pos);
   scene.add(mesh);
-  grenades.push({ kind, owner, pos: pos.clone(), vel: vel.clone(), t: 0, mesh, lastClink: 0, shell: kind === 'bomb' && vel.lengthSq() > 1e4 });
+  grenades.push({ kind, owner, pos: pos.clone(), vel: vel.clone(), t: 0, mesh, lastClink: 0, shell: kind === 'bomb' && vel.lengthSq() > 1e4, w: o.w, spec: o.spec, ignore: o.ignore });
   if (grenades.at(-1).shell) mesh.scale.setScalar(0.5);
 }
 function explodeFrag(g) {
-  const p = g.pos, up = new V3(0, 1, 0), spec = g.kind === 'bomb' ? BOMB : FRAG;
-  if (g.kind === 'bomb') bigBoom(p, 1);
+  const p = g.pos, up = new V3(0, 1, 0), spec = g.spec || (g.kind === 'bomb' ? BOMB : FRAG), w = g.w || g.kind;
+  if (g.kind === 'bomb') bigBoom(p, g.w === 'shell' ? 0.7 : 1);
   else {
   const fl = new THREE.Sprite(new THREE.SpriteMaterial({ map: flashTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
   fl.position.set(p.x, p.y + 0.5, p.z);
@@ -2462,7 +2477,16 @@ function explodeFrag(g) {
   if (g.owner === myId) {
     let hitSomeone = false;
     for (const rp of remotes.values()) {
-      if (!rp.alive || !rp.has || !isEnemy(rp.id) || rp.form === FORM.plane) continue;
+      if (!rp.alive || !rp.has || !isEnemy(rp.id)) continue;
+      if (isVeh()) {
+        // Machines take blast damage measured from their hull, scaled for how tough they are.
+        const d = blastDist(src, rp.group.position, rp.vm?.yaw ?? rp.yaw, rp.form || 0);
+        if (d >= spec.radius) continue;
+        net.send({ t: 'hit', target: rp.id, dmg: Math.round(spec.maxDmg * (1 - d / spec.radius) * vehMul(rp.form, true)), head: false, w });
+        hitSomeone = true;
+        continue;
+      }
+      if (rp.form === FORM.plane) continue;
       const chest = rp.group.position.clone().setY(rp.group.position.y + 1.0);
       const d = src.distanceTo(chest), tank = rp.form === FORM.tank;
       if (d >= spec.radius || (!tank && !segmentClear(src, chest))) continue;
@@ -2470,7 +2494,7 @@ function explodeFrag(g) {
       hitSomeone = true;
     }
     if (hitSomeone) { showHitmarker(false); sfx.hit(); }
-  } else if (offline || botDirector) (offline || botDirector).fragDamage(g.owner, src, spec, g.kind);
+  } else if (offline || botDirector) (offline || botDirector).fragDamage(g.owner, src, spec, w);
 }
 function popSmoke(g) {
   const sprites = [];
@@ -2513,7 +2537,7 @@ function updateGrenades(dt) {
       for (const a of ['x', 'y', 'z']) {
         const prev = g.pos[a];
         g.pos[a] += g.vel[a] * h;
-        if (!grenadeInSolid(g.pos)) continue;
+        if (!grenadeInSolid(g.pos, g.ignore)) continue;
         g.pos[a] = prev;
         // Frags are impact grenades: they go off on the first surface they touch.
         if (g.kind === 'frag' || g.kind === 'bomb') { g.impact = true; break; }
@@ -2576,8 +2600,8 @@ const PLANE = { speed: 55, min: 36, max: 80, turn: 1.3, ceiling: 170, gunDmg: 16
 const BOMB = { radius: 10, maxDmg: 220 };
 const CHUTE = { y: 110, fall: 6, steer: 4.5 };
 const BOAT = { startX: -158, landX: -90, speed: 11 };
-const FORM = { ground: 0, chute: 1, plane: 2, boat: 3, ride: 4, tank: 5, fall: 6 }; // what a soldier currently is, sent as `r` in state; ride = in a troop carrier, fall = skydiving
-const KILL_NAMES = { frag: 'FRAG', bomb: 'BOMB', mg: 'PLANE GUNS', crash: 'CRASHED' };
+const FORM = { ground: 0, chute: 1, plane: 2, boat: 3, ride: 4, tank: 5, fall: 6, car: 7, jet: 8 }; // what a soldier currently is, sent as `r` in state; ride = in a troop carrier, fall = skydiving
+const KILL_NAMES = { frag: 'FRAG', bomb: 'BOMB', mg: 'PLANE GUNS', crash: 'CRASHED', shell: 'TANK SHELL', roadkill: 'ROADKILL', crush: 'CRUSHED', ram: 'RAMMED', missile: 'MISSILE', cannon: 'JET CANNON', buggy: 'BUGGY GUN', coax: 'COAX GUN' };
 const isDday = () => match?.mode === 'dday';
 const roleOf = (id) => pInfo(id)?.role || 'inf';
 const fwdOf = (yaw, pitch = 0) => new V3(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
@@ -2823,6 +2847,7 @@ function ww2Geo(kind) {
 const tankGeo = {};
 function tankGeos(kind) {
   if (tankGeo[kind]) return tankGeo[kind];
+  if (kind === 'mbt0' || kind === 'mbt1') return (tankGeo[kind] = mbtGeos(kind === 'mbt1' ? 1 : 0));
   const S = kind === 'sherman', body = S ? 0x57603c : 0x9c8a5a, body2 = S ? 0x4d5535 : 0x8a7a50, dk = 0x1c1c1a, trk = 0x2b2723, rub = 0x151515,
     steel = 0x3a3a36, wood = 0x6b4e2e, white = 0xe8e8e0, H = [], T = [], G = [];
   const xcyl = (r, len, x, y, z, c, seg = 16) => solid(new THREE.CylinderGeometry(r, r, len, seg).rotateZ(Math.PI / 2), c, x, y, z);
@@ -3206,6 +3231,9 @@ function updateTank(dt, now, canMove) {
   P.vel.x = f.x * k.speed; P.vel.z = f.z * k.speed;
   physicsStep(P, 1.6, dt);
   k.group.position.copy(P.pos);
+  // Anyone on foot the tank drives over is killed.
+  k.dims ||= g.dims; k.hitAt ||= new Map();
+  if (canMove) vehContacts(k, thr, now);
   // Chase camera behind the hull; the turret slews toward whatever the crosshair is on.
   P.pitch = clamp(P.pitch, -0.4, 0.5);
   const aim = fwdOf(P.yaw, P.pitch);
@@ -3270,6 +3298,7 @@ function endRide(beached) {
 }
 function clearDday() {
   endRide(false);
+  clearMyVeh(false);
   if (P.tank) exitTank(true);
   if (myPlane) { scene.remove(myPlane); myPlane = null; }
   for (const x of beachedBoats) scene.remove(x.b);
@@ -3353,11 +3382,11 @@ function crashMe() {
   net.send({ t: 'crash' });
 }
 function planeGuns(now) {
-  const f = P.flight, r2 = (v) => Math.round(v * 100) / 100;
-  f.nextGun = now + 60000 / PLANE.gunRpm;
+  const f = P.flight, r2 = (v) => Math.round(v * 100) / 100, S = f.spec || PLANE, jet = S === JET;
+  f.nextGun = now + 60000 / S.gunRpm;
   f.side = -f.side;
   const fwd = fwdOf(f.yaw, f.pitch), right = new V3(Math.cos(f.yaw), 0, -Math.sin(f.yaw));
-  const origin = P.pos.clone().addScaledVector(fwd, 1.5).addScaledVector(right, f.side * 2.4);
+  const origin = P.pos.clone().addScaledVector(fwd, jet ? 7 : 1.5).addScaledVector(right, f.side * (jet ? 0.6 : 2.4));
   const dir = fwd.clone().add(new V3(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(0.012)).normalize();
   playersGroup.updateMatrixWorld(true);
   raycaster.set(origin, dir);
@@ -3368,9 +3397,10 @@ function planeGuns(now) {
     const h = hits[0], ud = h.object.userData;
     end = h.point;
     if (ud.pid) {
-      net.send({ t: 'hit', target: ud.pid, dmg: PLANE.gunDmg * (ud.plane ? PLANE.hitMul : 1), head: false, w: 'mg' });
+      const dmg = isVeh() ? S.gunDmg * vehMul(remotes.get(ud.pid)?.form, false) : PLANE.gunDmg * (ud.plane ? PLANE.hitMul : 1);
+      net.send({ t: 'hit', target: ud.pid, dmg: Math.round(dmg), head: false, w: jet ? 'cannon' : 'mg' });
       showHitmarker(false); sfx.hit();
-      emit(h.point, dir.clone().negate(), ud.plane ? 'metal' : 'blood', 6);
+      emit(h.point, dir.clone().negate(), ud.plane || ud.veh ? 'metal' : 'blood', 6);
     } else emit(h.point, h.face ? h.face.normal.clone() : dir.clone().negate(), ud.surf, 6);
   }
   tracer(origin, end);
@@ -3390,12 +3420,13 @@ function dropBomb(now) {
 function updateFlight(dt, now, canMove) {
   const f = P.flight;
   if (f.crashed) return;
-  if (canMove) f.speed = clamp(f.speed + ((keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0)) * 25 * dt, PLANE.min, PLANE.max);
+  const S = f.spec || PLANE;
+  if (canMove) f.speed = clamp(f.speed + ((keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0)) * (S === JET ? 40 : 25) * dt, S.min, S.max);
   const edge = mapHalf + 45;
   if (Math.abs(P.pos.x) > edge || Math.abs(P.pos.z) > edge) P.yaw = Math.atan2(P.pos.x, P.pos.z);
-  if (P.pos.y > PLANE.ceiling) P.pitch = Math.min(P.pitch, -0.15);
+  if (P.pos.y > S.ceiling) P.pitch = Math.min(P.pitch, -0.15);
   P.pitch = clamp(P.pitch, -0.9, 0.75);
-  const rate = PLANE.turn * dt * (f.speed / PLANE.speed);
+  const rate = S.turn * dt * (f.speed / S.speed);
   let dyaw = Math.atan2(Math.sin(P.yaw - f.yaw), Math.cos(P.yaw - f.yaw));
   P.yaw = f.yaw + clamp(dyaw, -0.8, 0.8);
   f.yaw += clamp(dyaw, -rate, rate);
@@ -3406,14 +3437,16 @@ function updateFlight(dt, now, canMove) {
   P.vel.copy(fwd).multiplyScalar(f.speed);
   myPlane.position.copy(P.pos);
   myPlane.rotation.set(f.pitch, f.yaw, f.roll);
-  myPlane.userData.prop.rotation.z += dt * 60;
+  if (myPlane.userData.prop) myPlane.userData.prop.rotation.z += dt * 60;
+  if (myPlane.userData.glow) myPlane.userData.glow.material.opacity = 0.45 + 0.55 * clamp((f.speed - S.min) / (S.max - S.min), 0, 1) + rand(-0.08, 0.08);
   if (canMove && (P.pos.y < 1.5 || !freeAt(P.pos.x, P.pos.y - 0.6, P.pos.z, 1.2))) { crashMe(); return; }
   if (canMove && mouseL && now >= f.nextGun) planeGuns(now);
-  if (canMove && (aiming() || keys.has('Space')) && now >= f.nextBomb) dropBomb(now);
+  if (S === JET) { if (canMove && (aiming() || keys.has('Space')) && now >= f.nextMissile) fireMissile(now); }
+  else if (canMove && (aiming() || keys.has('Space')) && now >= f.nextBomb) dropBomb(now);
 }
 function updateFlightCamera(dt) {
-  const f = P.flight, fwd = fwdOf(f.yaw, f.pitch);
-  const want = P.pos.clone().addScaledVector(fwd, -16).add(new V3(0, 4.5, 0));
+  const f = P.flight, fwd = fwdOf(f.yaw, f.pitch), [back, up] = f.spec === JET ? JET.cam : [-16, 4.5];
+  const want = P.pos.clone().addScaledVector(fwd, back).add(new V3(0, up, 0));
   camera.position.lerp(want, 1 - Math.exp(-8 * dt));
   camera.lookAt(P.pos.clone().addScaledVector(fwd, 45));
   const sh = P.shake * 0.03;
@@ -3840,6 +3873,7 @@ function spawnMe(sp) {
   P.throwUntil = 0; P.meleeUntil = 0;
   if (isDday()) setupRoleSpawn();
   else if (isBr()) setupBrSpawn();
+  else if (isVeh()) setupVehSpawn();
   showViewmodel();
   $('death').classList.add('hidden');
   sendState(true);
@@ -3866,7 +3900,7 @@ function bestSpawn() {
   return pickSpawn(enemies, anchor);
 }
 function showViewmodel() {
-  for (const [id, m] of Object.entries(vmModels)) m.visible = P.alive && !P.flight && !P.tank && curW() && id === curW().id;
+  for (const [id, m] of Object.entries(vmModels)) m.visible = P.alive && !P.flight && !P.tank && !P.car && curW() && id === curW().id;
 }
 
 function swapTo(i, now) {
@@ -4118,6 +4152,9 @@ function updateCamera(dt, now) {
 
 /* ============================= NETWORK ============================= */
 
+// The game server. On the web it's wherever the page came from; the desktop (Steam) build
+// sets window.IRONHAVOC_SERVER because its files load from inside the app.
+const SERVER_ORIGIN = window.IRONHAVOC_SERVER || location.origin;
 let ws = null, myId = null, room = null, clockOffset = 0, bestRtt = 1e9, pingTimer = null;
 const net = { send(o) { if (offline) offline.handle(o); else if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); } };
 const serverNow = () => Date.now() + clockOffset;
@@ -4125,8 +4162,7 @@ const serverNow = () => Date.now() + clockOffset;
 function connect() {
   if (ws && ws.readyState === 1) return Promise.resolve();
   return new Promise((resolve, reject) => {
-    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    ws = new WebSocket(`${proto}://${location.host}`);
+    ws = new WebSocket(SERVER_ORIGIN.replace(/^http/, 'ws'));
     ws.onopen = () => {
       bestRtt = 1e9;
       clearInterval(pingTimer);
@@ -4198,7 +4234,7 @@ function onMsg(m) {
       const info = pInfo(m.id);
       if (info) info.role = m.role;
       botDirector?.onRole(m.id, m.role);
-      if (m.id === myId) { notify(P.alive ? 'Starts on your next spawn' : `Deploying as ${ROLE_NAMES[m.role]}`, ROLE_NAMES[m.role]); refreshRoleViews(); }
+      if (m.id === myId) { notify(P.alive ? 'Starts on your next spawn' : `Deploying as ${roleName(m.role)}`, roleName(m.role)); refreshRoleViews(); }
       break;
     }
     case 'roleFull':
@@ -4208,7 +4244,7 @@ function onMsg(m) {
       const prev = room;
       room = m;
       // The host left mid D-Day: the new host's game takes over running the bots.
-      if (match && (isDday() || isBr()) && !offline && m.hostId === myId && !botDirector && m.state === 'playing') botDirector = new HostBots();
+      if (match && (isDday() || isBr() || isVeh()) && !offline && m.hostId === myId && !botDirector && m.state === 'playing') botDirector = new HostBots();
       const ids = new Set(m.players.map((p) => p.id));
       for (const id of [...remotes.keys()]) if (!ids.has(id)) removeRemote(id);
       for (const p of m.players) ensureRemote(p);
@@ -4284,6 +4320,7 @@ function onMsg(m) {
       if (m.victim === myId) onMyDeath(m.killer, m.head);
       else {
         const rp = remotes.get(m.victim);
+        if (rp?.vm) { bigBoom(rp.vm.air ? rp.group.position : rp.vm.group.position, rp.vm.air ? 1.3 : 1.2); dropVeh(rp, true); rp.group.visible = false; }
         if (rp?.form === FORM.plane && rp.group.visible) bigBoom(rp.group.position, 1.3);
         if (rp?.tank) { bigBoom(rp.group.position, 1.2); releaseTank(rp, true); }
         if (rp) setRemoteAlive(rp, false);
@@ -4306,9 +4343,13 @@ function onMsg(m) {
       removeRemote(m.id);
       break;
     case 'throw':
-      if ((m.k === 'frag' || m.k === 'smoke' || m.k === 'bomb') && Array.isArray(m.p) && Array.isArray(m.v) && m.id !== myId) {
-        spawnGrenade(m.k, m.id, new V3().fromArray(m.p), new V3().fromArray(m.v));
+      if (m.k === 'missile' && Array.isArray(m.p) && Array.isArray(m.v) && m.id !== myId) {
+        launchMissile(m.id, new V3().fromArray(m.p), new V3().fromArray(m.v), m.tg);
         const rp = remotes.get(m.id);
+        if (rp) rp.lastShot = now;
+      } else if ((m.k === 'frag' || m.k === 'smoke' || m.k === 'bomb') && Array.isArray(m.p) && Array.isArray(m.v) && m.id !== myId) {
+        const rp = remotes.get(m.id);
+        spawnGrenade(m.k, m.id, new V3().fromArray(m.p), new V3().fromArray(m.v), { ignore: rp?.vm?.box });
         if (rp) rp.lastShot = now;
       }
       break;
@@ -4364,9 +4405,9 @@ function sendState(force) {
   if (!force && now - lastStateSent < 50) return;
   lastStateSent = now;
   const r2 = (v) => Math.round(v * 100) / 100;
-  const f = P.flight || P.tank;
+  const f = P.flight || P.tank || P.car;
   net.send({ t: 'state', p: [r2(P.pos.x), r2(P.pos.y), r2(P.pos.z)], y: r2(f ? f.yaw : P.yaw), x: r2(f ? f.pitch : P.pitch), c: P.crouch || P.slideT > 0 ? 1 : 0,
-    s: r2(Math.hypot(P.vel.x, P.vel.z)), w: curW()?.id, r: P.form || 0, z: f ? r2(P.tank ? f.tyaw : f.roll) : 0 });
+    s: r2(P.car ? P.car.speed : Math.hypot(P.vel.x, P.vel.z)), w: curW()?.id, r: P.form || 0, z: f ? r2(P.tank || P.car ? f.tyaw : f.roll) : 0 });
 }
 
 /* ======================= OFFLINE DEATHMATCH (BOTS) ======================= */
@@ -4405,7 +4446,7 @@ function segmentClear(a, b) {
 
 let offline = null;
 
-const MODE_LIMITS = { ffa: 30, dom: 200, hp: 150, inf: 0, dday: 500, br: 0 };
+const MODE_LIMITS = { ffa: 30, dom: 200, hp: 150, inf: 0, dday: 500, br: 0, veh: 50 };
 
 class LocalMatch {
   constructor(cfg) {
@@ -4438,6 +4479,14 @@ class LocalMatch {
       quota[this.me.team][this.me.role]--;
       let id = 2;
       for (const team of [0, 1]) for (const [role, n] of Object.entries(quota[team])) for (let i = 0; i < n; i++) this.bots.push(this.makeDdayBot(id++, team, role));
+    }
+    if (this.mode === 'veh') {
+      // Everyone fields a machine: you take the one you picked, the bots pick their own.
+      this.me.role = VEH_INFO[cfg.role] ? cfg.role : 'tank';
+      for (const team of [0, 1]) {
+        const pool = vehMix(team === this.me.team ? [this.me.role] : []);
+        this.bots.filter((b) => b.team === team).forEach((b, i) => { b.role = pool[i] || pickBotVeh(); b.isBot = true; b.form = FORM.tank; b.roll = 0; b.flight = b.veh = null; });
+      }
     }
     this.all = [this.me, ...this.bots];
     if (this.mode === 'inf') this.all[Math.floor(Math.random() * this.all.length)].team = 1;
@@ -4500,6 +4549,10 @@ class LocalMatch {
       case 'nuke': if (this.mode !== 'inf' && this.mode !== 'br' && this.me.kills >= NUKE_KILLS) this.callNuke(1); break;
       case 'crash': if (this.me.alive) this.killSelf(this.me, 'crash'); break;
       case 'setRole': {
+        if (this.mode === 'veh') {
+          if (VEH_INFO[m.role] && m.role !== this.me.role) { this.me.role = m.role; this.send({ t: 'role', id: this.me.id, role: m.role }); }
+          break;
+        }
         if (this.mode !== 'dday' || !ROLE_NAMES[m.role] || m.role === this.me.role) break;
         const pool = this.bots.filter((b) => b.team === this.me.team && b.role === m.role).sort((a, c) => a.alive - c.alive);
         if (!pool.length) { this.send({ t: 'roleFull', role: m.role }); break; }
@@ -4602,7 +4655,7 @@ class LocalMatch {
     if (b.form === FORM.fall && b.pos.y - groundBelow(b.pos.x, b.pos.y, b.pos.z) < BR.chuteAt + (b.id % 7) - 3) b.form = FORM.chute;
   }
   // A bot's grenade or bomb leaves its hand (online, the host also tells everyone else).
-  throwOut(kind, b, origin, vel) { spawnGrenade(kind, b.id, origin, vel); }
+  throwOut(kind, b, origin, vel, o = {}) { if (kind === 'missile') launchMissile(b.id, origin, vel, o.tg); else spawnGrenade(kind, b.id, origin, vel, o); }
   // Team sides: team 0 starts on the west of the map, team 1 on the east.
   sideSpawns(team) {
     if (!this.teams || this.mode === 'inf' || team < 0) return spawns;
@@ -4617,6 +4670,13 @@ class LocalMatch {
   fragDamage(ownerId, src, spec = FRAG, w = 'frag') {
     const owner = this.all.find((p) => p.id === ownerId);
     if (!owner || owner.isMe) return;
+    if (this.mode === 'veh') {
+      for (const t of this.targets(owner)) {
+        const d = blastDist(src, t.pos, entYaw(t), t.ent.form || 0);
+        if (d < spec.radius) this.applyHit(owner, t.ent, spec.maxDmg * (1 - d / spec.radius) * vehMul(t.ent.form, true), false, w);
+      }
+      return;
+    }
     for (const t of this.targets(owner)) {
       if (t.ent.form === FORM.plane) continue;
       const chest = new V3(t.pos.x, t.pos.y + 1.0, t.pos.z), d = src.distanceTo(chest);
@@ -4639,7 +4699,7 @@ class LocalMatch {
     if (this.state !== 'playing' || now < this.startAt || !att.alive || !t.alive || att === t) return;
     if (this.teams && att.team === t.team) return;
     if (this.mode === 'br' && (AIR_FORMS.has(att.form) || AIR_FORMS.has(t.form))) return;
-    if (t.form === FORM.tank) dmg *= w === 'bomb' || w === 'frag' ? TANK.blastMul : TANK.hitMul;
+    if (t.form === FORM.tank && this.mode !== 'veh') dmg *= w === 'bomb' || w === 'frag' ? TANK.blastMul : TANK.hitMul;
     t.hp -= clamp(Number(dmg) || 0, 0, 250);
     t.lastHit = now;
     if (t.ai) { t.ai.alertId = att.id; t.ai.alertUntil = now + 3000; }
@@ -4649,7 +4709,12 @@ class LocalMatch {
       this.markOut(t);
       this.send({ t: 'kill', killer: att.id, victim: t.id, head: !!head, w, kk: att.kills, vd: t.deaths, vt: t.team, out: !!t.out });
       this.checkBr();
-      if (!att.isMe && att.kills >= NUKE_KILLS) this.callNuke(att.id);
+      if (this.mode === 'veh' && att.team >= 0 && att.team <= 1) {
+        this.scores[att.team]++;
+        this.send({ t: 'obj', ...this.obj() });
+        if (this.scores[att.team] >= this.scoreLimit) this.end();
+      }
+      if (!att.isMe && att.kills >= NUKE_KILLS && this.mode !== 'veh') this.callNuke(att.id);
       if (this.mode === 'ffa' && att.kills >= this.scoreLimit) this.end();
       if (this.mode === 'inf' && !this.all.some((p) => p.team === 0)) this.end();
     } else this.send({ t: 'damage', target: t.id, from: att.id, hp: Math.round(t.hp) });
@@ -4659,7 +4724,7 @@ class LocalMatch {
     if (nb) return nb.team;
     if (this.mode === 'inf') return this.all.some((p) => p.team === 0) ? 0 : 1;
     if (this.mode === 'br') { const left = new Set(this.all.filter((p) => !p.out).map((p) => p.team)); return left.size === 1 ? [...left][0] : -1; }
-    if (isDom(this.mode) || this.mode === 'hp') {
+    if (isDom(this.mode) || this.mode === 'hp' || this.mode === 'veh') {
       const [a, b] = this.scores.map(Math.floor);
       return a === b ? -1 : a > b ? 0 : 1;
     }
@@ -4877,6 +4942,7 @@ class LocalMatch {
     }
   }
   spawnBot(b, sp) {
+    if (this.mode === 'veh') { this.spawnVehBot(b); return; }
     if (this.mode === 'dday') { this.spawnDdayBot(b); return; }
     if (this.mode === 'br') { this.spawnBrBot(b, false); return; }
     const zombie = this.mode === 'inf' && b.team === 1;
@@ -4980,8 +5046,8 @@ class LocalMatch {
       }
       if (this.mode === 'br') { this.brTick(dt, now); if (this.state !== 'playing') return; }
       for (const p of this.all) {
-        if (p.alive && p.hp < 100 && now - p.lastHit > 4000) {
-          p.hp = Math.min(100, p.hp + 48 * dt);
+        if (p.alive && p.hp < 100 && now - p.lastHit > (this.mode === 'veh' ? 6000 : 4000)) {
+          p.hp = Math.min(100, p.hp + (this.mode === 'veh' ? 10 : 48) * dt);
           if (p.isMe && P.alive) P.hp = Math.round(p.hp);
         }
       }
@@ -5005,6 +5071,7 @@ class LocalMatch {
     }
   }
   updateBot(b, dt, now) {
+    if (this.mode === 'veh') { this.updateVehBot(b, dt, now); return; }
     if (this.mode === 'br' && AIR_FORMS.has(b.form)) { this.updateBrBotAir(b, dt, now); return; }
     if (b.flight) { this.updateBotPlane(b, dt, now); return; }
     if (b.jump) { this.updateBotJump(b, now); return; }
@@ -5170,6 +5237,19 @@ class HostBots extends LocalMatch {
   }
   // Take over a bot from the roster, picking it up where it is if it is already in play.
   adopt(info) {
+    if (this.mode === 'veh') {
+      const b = this.makeDdayBot(info.id, info.team, VEH_INFO[info.role] ? info.role : pickBotVeh(), info.name, info.loadout);
+      b.alive = info.alive; b.diedAt = serverNow();
+      if (!b.alive) return b;
+      this.spawnVehBot(b);
+      // Pick it up where it is if it is already out there in the same machine.
+      const rp = remotes.get(info.id);
+      if (rp?.has && formKind(rp.form) === b.role) {
+        b.pos.copy(rp.group.position); b.yaw = rp.yaw; b.pitch = rp.pitch || 0;
+        if (b.veh) { b.veh.yaw = rp.yaw; b.veh.tyaw = rp.roll || rp.yaw; b.veh.goal = null; }
+      }
+      return b;
+    }
     if (this.mode === 'br') {
       const b = this.makeDdayBot(info.id, info.team, 'inf', info.name, info.loadout);
       b.char = info.char; b.alive = info.alive; b.out = !!info.out; b.diedAt = serverNow();
@@ -5207,7 +5287,7 @@ class HostBots extends LocalMatch {
   applyHit(att, t, dmg, head, w) {
     if (!att.isBot || !att.alive || !t.alive || att.team === t.team) return;
     if (t.ai) { t.ai.alertId = att.id; t.ai.alertUntil = serverNow() + 3000; }
-    if (t.form === FORM.tank) dmg *= w === 'bomb' || w === 'frag' ? TANK.blastMul : TANK.hitMul;
+    if (t.form === FORM.tank && this.mode !== 'veh') dmg *= w === 'bomb' || w === 'frag' ? TANK.blastMul : TANK.hitMul;
     net.send({ t: 'bhit', id: att.id, target: t.id, dmg: Math.round(clamp(dmg, 0, 250)), head: !!head, w });
   }
   killSelf(t) {
@@ -5215,10 +5295,10 @@ class HostBots extends LocalMatch {
     t.alive = false; t.diedAt = serverNow();
     net.send({ t: 'bcrash', id: t.id });
   }
-  throwOut(kind, b, origin, vel) {
-    super.throwOut(kind, b, origin, vel);
+  throwOut(kind, b, origin, vel, o = {}) {
+    super.throwOut(kind, b, origin, vel, o);
     const r2 = (v) => Math.round(v * 100) / 100;
-    net.send({ t: 'bthrow', id: b.id, k: kind, p: [r2(origin.x), r2(origin.y), r2(origin.z)], v: [r2(vel.x), r2(vel.y), r2(vel.z)] });
+    net.send({ t: 'bthrow', id: b.id, k: kind, p: [r2(origin.x), r2(origin.y), r2(origin.z)], v: [r2(vel.x), r2(vel.y), r2(vel.z)], tg: o.tg ?? null });
   }
   targets(self) {
     const list = [], foe = (team) => team !== self.team;
@@ -5230,7 +5310,7 @@ class HostBots extends LocalMatch {
       if (!rp.alive || !rp.has || rp.form === FORM.ride || pInfo(rp.id)?.bot || !foe(teamOf(rp.id))) continue;
       let h = this.humans.get(rp.id);
       if (!h) { h = { id: rp.id, vel: new V3(), lastShot: -1e9 }; this.humans.set(rp.id, h); }
-      Object.assign(h, { alive: true, team: teamOf(rp.id), form: rp.form || 0, lastShot: serverNow() - (performance.now() - rp.lastShot) });
+      Object.assign(h, { alive: true, team: teamOf(rp.id), form: rp.form || 0, yaw: rp.vm?.yaw ?? rp.yaw, lastShot: serverNow() - (performance.now() - rp.lastShot) });
       list.push({ id: rp.id, ent: h, pos: rp.group.position });
     }
     for (const b of this.bots) if (b !== self && b.alive && b.form !== FORM.ride && foe(b.team)) list.push({ id: b.id, ent: b, pos: b.pos });
@@ -5269,10 +5349,1115 @@ class HostBots extends LocalMatch {
   // The server runs the gas and the cutoff online; the host only flies the bots.
   brTick() {}
   checkBr() {}
-  onSpawned(id) { const b = this.bots.find((x) => x.id === id); if (b && !b.alive) { b.alive = true; b.hp = 100; if (this.mode === 'br') this.spawnBrBot(b, false); else this.spawnDdayBot(b); } }
+  onSpawned(id) { const b = this.bots.find((x) => x.id === id); if (b && !b.alive) { b.alive = true; b.hp = 100; if (this.mode === 'br') this.spawnBrBot(b, false); else if (this.mode === 'veh') this.spawnVehBot(b); else this.spawnDdayBot(b); } }
   onRole(id, role) { const b = this.bots.find((x) => x.id === id); if (b) b.role = role; }
   onDamage(m) { const b = this.bots.find((x) => x.id === m.target); if (b?.ai) { b.ai.alertId = m.from; b.ai.alertUntil = serverNow() + 3000; } }
 }
+
+/* ========================== VEHICLE WARFARE ========================== */
+
+// Nobody fights on foot. Every deploy you pick a battle tank, an attack buggy, a prop fighter or a strike
+// jet. Ground machines kill whatever they run over (a tank crushes a buggy outright, two buggies that meet
+// at speed both take a beating), and every kill scores for your side: first to 50 wins. Bots fill both
+// sides to eight. Health is 100 for everyone; the shooter's game scales each hit for the machine it lands
+// on, as planes already work in D-Day, and the server (or the offline match) settles it.
+const isVeh = () => match?.mode === 'veh';
+const VEH_SIZE = 16;
+const VEH_KINDS = ['tank', 'car', 'plane', 'jet'];
+const VEH_INFO = {
+  tank: { name: 'BATTLE TANK', desc: '120 mm cannon and a coax gun under heavy armour. Crushes whatever it drives over.', form: FORM.tank },
+  car: { name: 'ATTACK BUGGY', desc: 'Fast 4x4 with a roof machine gun. Run people down, ram other buggies.', form: FORM.car },
+  plane: { name: 'PROP FIGHTER', desc: 'Nimble fighter with twin wing guns and bombs.', form: FORM.plane },
+  jet: { name: 'STRIKE JET', desc: 'The fastest thing in the sky: cannon and lock-on missiles.', form: FORM.jet },
+};
+const VEH_FORMS = new Set([FORM.tank, FORM.car, FORM.plane, FORM.jet]);
+const isAirForm = (f) => f === FORM.plane || f === FORM.jet;
+const formKind = (f) => (f === FORM.tank ? 'tank' : f === FORM.car ? 'car' : f === FORM.plane ? 'plane' : f === FORM.jet ? 'jet' : null);
+const roleName = (r) => (isVeh() || (!match && room?.mode === 'veh') ? VEH_INFO[r]?.name : ROLE_NAMES[r]) || '';
+// How hard hits land on each machine: [bullets, explosions].
+const VEH_MUL = { tank: [0.06, 0.4], car: [0.45, 1.1], plane: [0.9, 1.0], jet: [0.75, 0.9] };
+const vehMul = (form, blast) => VEH_MUL[formKind(form)]?.[blast ? 1 : 0] ?? 1;
+const MBT_DIMS = [3.6, 2.55, 7.9];
+const VTANK = { speed: 12, back: 5, turn: 1.0, slew: 1.25, reloadMs: 2800, shell: 175, coaxDmg: 11, coaxRpm: 600 };
+const SHELL = { radius: 6, maxDmg: 200 };
+const CAR = { speed: 31, back: 10, accel: 10, brake: 22, turn: 1.75, grip: 5, slew: 4, gunDmg: 13, gunRpm: 640, dims: [2.3, 2.3, 4.4] };
+const JET = { speed: 82, min: 52, max: 125, turn: 1.2, ceiling: 240, gunDmg: 18, gunRpm: 1100, missileMs: 4000, lockDot: 0.94, lockRange: 340, cam: [-21, 5.5] };
+const MISSILE = { radius: 7, maxDmg: 120, turn: 2.0, life: 5.5, fuse: 4 };
+const vehicles = [];   // ground machines in play (everyone's, yours too): their boxes block movement and shells
+let colIgnore = null;  // the box of the machine being moved right now, so it doesn't collide with itself
+
+// ---- Models ----
+const TEAM_ID = [0x3a7fd0, 0xc8402f];
+// A modern main battle tank of our own design: a low hull with side skirts over seven road wheels, an angular
+// turret with a bustle rack, a long 120 mm smoothbore with thermal sleeve and fume extractor, and a remote gun
+// station on the roof. Team 0 wears desert tan, team 1 dark olive; both carry their side's colour on ID panels.
+function mbtGeos(team) {
+  const body = team ? 0x5d6449 : 0xb39c70, body2 = team ? 0x4b5139 : 0x988259, dk = 0x1d1d1b, trk = 0x2a2724, rub = 0x171717,
+    steel = 0x3d3e3b, id = TEAM_ID[team], glass = 0x23323c, lamp = 0xe8e2c0, H = [], T = [], G = [];
+  const xcyl = (r, len, x, y, z, c, seg = 16) => solid(new THREE.CylinderGeometry(r, r, len, seg).rotateZ(Math.PI / 2), c, x, y, z);
+  const ycyl = (r, len, x, y, z, c, seg = 14) => solid(new THREE.CylinderGeometry(r, r, len, seg), c, x, y, z);
+  const rbox = (w, h, d, x, y, z, c, rx) => solid(new THREE.BoxGeometry(w, h, d).rotateX(rx), c, x, y, z);
+  // Belly, the steep lower nose plate, the long sloped glacis and the deck over the tracks.
+  H.push(sbox(2.3, 0.62, 6.9, 0, 0.78, 0.05, body), rbox(2.3, 0.1, 1.15, 0, 0.6, -3.62, body2, 0.95),
+    sbox(3.5, 0.34, 6.2, 0, 1.24, 0.3, body), rbox(3.5, 0.12, 1.5, 0, 1.18, -3.3, body, -0.22),
+    sbox(3.3, 0.62, 0.14, 0, 1.0, 3.42, body2), sbox(1.5, 0.34, 0.05, 0, 1.06, 3.5, dk));
+  // Engine deck grilles, driver's hatch and periscopes, tool boxes, lights and tow hooks.
+  H.push(sbox(2.4, 0.03, 1.9, 0, 1.425, 2.35, dk));
+  for (let i = 0; i < 9; i++) H.push(sbox(2.3, 0.035, 0.08, 0, 1.44, 1.5 + i * 0.21, steel));
+  H.push(ycyl(0.32, 0.07, 0, 1.44, -2.35, body2), sbox(0.5, 0.1, 0.08, 0, 1.5, -2.72, glass), sbox(0.3, 0.1, 0.08, -0.45, 1.48, -2.62, glass));
+  for (const s of [-1, 1]) {
+    H.push(sbox(0.55, 0.26, 1.7, s * 1.42, 1.54, 1.0, body2), sbox(0.28, 0.16, 0.12, s * 1.45, 1.5, -2.95, lamp), sbox(0.36, 0.22, 0.2, s * 1.45, 1.5, -2.85, body2),
+      sbox(0.14, 0.2, 0.22, s * 0.8, 0.66, -3.98, dk), sbox(0.2, 0.14, 0.06, s * 1.3, 1.08, 3.5, 0xa02018),
+      rbox(0.55, 0.04, 0.6, s * 1.5, 1.27, -3.55, body, -0.3), sbox(0.04, 0.5, 0.5, s * 1.77, 1.05, -3.62, body2));
+    // Side skirts with panel seams, an ID panel on each.
+    H.push(sbox(0.08, 0.66, 6.45, s * 1.76, 0.96, -0.05, body), sbox(0.09, 0.22, 0.9, s * 1.765, 1.02, -1.6, id));
+    for (let i = 0; i < 6; i++) H.push(sbox(0.09, 0.66, 0.03, s * 1.765, 0.96, -2.6 + i * 1.05, body2));
+    const x = s * 1.42;
+    for (let i = 0; i < 7; i++) {
+      const z = -2.55 + i * 0.85;
+      H.push(xcyl(0.36, 0.22, x, 0.38, z, rub), xcyl(0.26, 0.25, x, 0.38, z, steel), xcyl(0.08, 0.3, x, 0.38, z, body2, 8));
+    }
+    H.push(xcyl(0.32, 0.28, x, 0.62, 3.2, steel, 13), xcyl(0.12, 0.36, x, 0.62, 3.2, body2, 8), xcyl(0.28, 0.24, x, 0.6, -3.22, steel), xcyl(0.09, 0.32, x, 0.6, -3.22, body2, 8));
+    // Track: separate links round the front idler, along the ground, round the drive sprocket and back over the top.
+    const pts = [];
+    for (let a = 0; a <= 1.001; a += 0.125) pts.push([-3.22 - 0.31 * Math.sin(a * Math.PI), 0.6 + 0.31 * Math.cos(a * Math.PI)]);
+    pts.push([-2.6, 0.03], [2.7, 0.03]);
+    for (let a = 1; a >= -0.001; a -= 0.125) pts.push([3.2 + 0.34 * Math.sin(a * Math.PI), 0.62 + 0.34 * Math.cos(a * Math.PI)]);
+    pts.push(pts[0]);
+    let carry = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [za, ya] = pts[i], dz = pts[i + 1][0] - za, dy = pts[i + 1][1] - ya, len = Math.hypot(dz, dy);
+      for (let d = carry; d < len; d += 0.17) H.push(rbox(0.62, 0.06, 0.15, x, ya + dy * d / len, za + dz * d / len, trk, Math.atan2(-dy, dz)));
+      carry = (carry - len) % 0.17; if (carry < 0) carry += 0.17;
+    }
+  }
+  // Turret: a wedge-fronted welded box with a long bustle, commander's sight and remote gun station on top.
+  T.push(loft('z', [[-2.05, 0.02, 0.02, 0, 0.42], [-2.0, 0.95, 0.3, 0, 0.42], [-1.4, 1.65, 0.42, 0, 0.44], [1.3, 1.75, 0.42, 0, 0.44], [2.7, 1.55, 0.38, 0, 0.44], [2.75, 0.02, 0.02, 0, 0.44]], body, { sq: 0.2, seg: 16 }),
+    sbox(1.15, 0.66, 0.06, 0, 0.44, -1.98, dk),
+    ycyl(0.38, 0.22, 0.75, 0.97, 0.35, body2), ycyl(0.3, 0.07, 0.75, 1.11, 0.35, body), sbox(0.55, 0.38, 0.5, 0.75, 1.32, -0.15, body2), sbox(0.46, 0.26, 0.05, 0.75, 1.34, -0.42, glass),
+    sbox(0.5, 0.34, 0.55, -0.85, 1.03, -1.0, body2), sbox(0.42, 0.24, 0.05, -0.85, 1.05, -1.29, glass),
+    ycyl(0.2, 0.25, -0.7, 0.98, 0.75, steel), sbox(0.3, 0.22, 0.55, -0.7, 1.2, 0.7, body2), zcyl(0.03, 0.9, -0.62, 1.22, 0.1, dk, 6), sbox(0.18, 0.2, 0.25, -0.86, 1.2, 0.75, 0x4a5a3a),
+    sbox(0.9, 0.02, 0.9, 0, 0.885, 1.75, id), ycyl(0.012, 2.4, 1.25, 2.0, 2.3, dk, 5), ycyl(0.012, 2.0, -1.25, 1.8, 2.3, dk, 5));
+  // Bustle rack round the back, smoke dischargers at the front corners, side ID panels.
+  T.push(sbox(3.3, 0.05, 0.05, 0, 0.8, 3.0, steel), sbox(3.3, 0.05, 0.05, 0, 0.45, 3.0, steel));
+  for (const s of [-1, 1]) {
+    T.push(sbox(0.05, 0.05, 1.6, s * 1.65, 0.8, 2.2, steel), sbox(0.02, 0.38, 1.1, s * 1.77, 0.45, 0.55, id), sbox(0.5, 0.3, 0.9, s * 1.2, 0.62, 2.45, 0x6b6249));
+    for (let i = 0; i < 4; i++) T.push(solid(new THREE.CylinderGeometry(0.07, 0.07, 0.34, 8).rotateX(Math.PI / 2 - 0.5).rotateY(s * 0.4), dk, s * (1.55 - i * 0.02), 0.62 + (i % 2) * 0.16, -1.0 - Math.floor(i / 2) * 0.18));
+  }
+  // Gun: mantlet, sleeved barrel with the fume extractor a third of the way down, and the muzzle sensor.
+  G.push(sbox(1.05, 0.62, 0.55, 0, 0, -0.1, body), sbox(0.12, 0.12, 0.1, 0.35, 0.1, -0.39, dk), zcyl(0.16, 1.2, 0, 0, -0.95, body2, 16),
+    zcyl(0.125, 4.4, 0, 0, -3.15, body, 16), zcyl(0.19, 0.75, 0, 0, -2.6, body2, 16), zcyl(0.135, 0.06, 0, 0, -1.9, dk, 14), zcyl(0.135, 0.06, 0, 0, -3.7, dk, 14),
+    zcyl(0.14, 0.2, 0, 0, -5.3, dk, 14), sbox(0.08, 0.08, 0.16, 0, 0.17, -5.15, dk));
+  const m = (a) => mergeGeometries(a);
+  return { hull: m(H), turret: m(T), gun: m(G), dims: MBT_DIMS, piv: [1.41, 0.3], trun: [0.45, -1.95], muz: 5.45 };
+}
+// Attack buggy: tubular roll cage over an open tub, big off-road tyres, a machine gun on a ring mount above the cage.
+const carGeo = {};
+function carGeos(team) {
+  if (carGeo[team]) return carGeo[team];
+  const body = team ? 0x66694c : 0xbea575, body2 = team ? 0x50543b : 0x9e895e, dk = 0x1c1c1c, steel = 0x2e3033, rub = 0x161616,
+    glass = 0x2a3a48, lamp = 0xece6c8, id = TEAM_ID[team], B = [], W = [], Tu = [], Gn = [];
+  const xcyl = (r, len, x, y, z, c, seg = 10) => solid(new THREE.CylinderGeometry(r, r, len, seg).rotateZ(Math.PI / 2), c, x, y, z);
+  const ycyl = (r, len, x, y, z, c, seg = 10) => solid(new THREE.CylinderGeometry(r, r, len, seg), c, x, y, z);
+  const rbox = (w, h, d, x, y, z, c, rx) => solid(new THREE.BoxGeometry(w, h, d).rotateX(rx), c, x, y, z);
+  // Tub and nose.
+  B.push(sbox(1.5, 0.25, 4.0, 0, 0.62, 0, dk),
+    loft('z', [[-2.15, 0.02, 0.02, 0, 0.95], [-2.1, 0.95, 0.22, 0, 0.92], [-1.2, 1.0, 0.3, 0, 0.98], [1.5, 1.0, 0.32, 0, 1.0], [2.15, 0.95, 0.3, 0, 1.0], [2.2, 0.02, 0.02, 0, 1.0]], body, { sq: 0.3, seg: 16 }),
+    rbox(1.8, 0.08, 1.2, 0, 1.27, -1.55, body2, -0.1), sbox(0.9, 0.02, 0.6, 0, 1.33, -1.55, id),
+    sbox(1.6, 0.42, 0.05, 0, 0.98, -2.2, dk), sbox(2.0, 0.09, 0.09, 0, 0.82, -2.3, steel), sbox(2.0, 0.09, 0.09, 0, 1.22, -2.32, steel),
+    rbox(1.7, 0.55, 0.04, 0, 1.62, -0.78, glass, 0.3), sbox(1.84, 0.05, 0.05, 0, 1.9, -0.68, steel));
+  for (const s of [-1, 1]) {
+    B.push(sbox(0.09, 0.5, 0.09, s * 0.95, 1.02, -2.3, steel), sbox(0.24, 0.15, 0.06, s * 0.7, 1.1, -2.22, lamp),
+      sbox(0.5, 0.07, 1.2, s * 1.0, 1.28, -1.38, body2), sbox(0.5, 0.07, 1.2, s * 1.0, 1.3, 1.38, body2), sbox(0.06, 0.3, 0.8, s * 1.0, 1.12, 0, id),
+      sbox(0.55, 0.12, 0.55, s * 0.45, 1.25, -0.05, dk), sbox(0.55, 0.62, 0.12, s * 0.45, 1.58, 0.25, dk),
+      // Roll cage: A-pillars, rear posts, roof rails, bars down to the back corners.
+      ycyl(0.045, 1.25, s * 0.92, 1.85, -0.7, steel), ycyl(0.045, 1.25, s * 0.92, 1.85, 0.9, steel), zcyl(0.045, 1.65, s * 0.92, 2.47, 0.1, steel),
+      rbox(0.08, 0.08, 1.45, s * 0.92, 1.95, 1.48, steel, 0.68), sbox(0.18, 0.46, 0.3, s * 0.55, 1.36, 1.85, 0x4b5a3a), sbox(0.2, 0.12, 0.08, s * 0.8, 1.05, 2.2, 0xa02018));
+  }
+  B.push(xcyl(0.045, 1.88, 0, 2.47, -0.7, steel), xcyl(0.045, 1.88, 0, 2.47, 0.9, steel), ycyl(0.5, 0.08, 0, 2.52, 0.2, steel, 18),
+    solid(new THREE.CylinderGeometry(0.45, 0.45, 0.28, 18).rotateX(Math.PI / 2), rub, 0, 1.45, 2.28), ycyl(0.01, 2.0, 0.8, 2.55, 1.9, dk, 5));
+  // One wheel (cloned four times): knobbly tyre, rim and hub.
+  W.push(xcyl(0.5, 0.38, 0, 0, 0, rub, 20), xcyl(0.3, 0.4, 0, 0, 0, steel, 12), xcyl(0.1, 0.44, 0, 0, 0, body2, 8));
+  for (let i = 0; i < 14; i++) W.push(solid(new THREE.BoxGeometry(0.4, 0.06, 0.12).translate(0, 0.5, 0).rotateX(i * Math.PI / 7), dk));
+  // Ring mount: base, armoured shield. Gun: receiver, barrel, flash hider, ammo can.
+  Tu.push(ycyl(0.2, 0.2, 0, 0.1, 0, steel), sbox(0.95, 0.55, 0.05, 0, 0.5, -0.38, body2), sbox(0.2, 0.08, 0.06, 0, 0.55, -0.41, dk), sbox(0.08, 0.4, 0.08, 0, 0.32, -0.1, steel));
+  Gn.push(sbox(0.16, 0.18, 0.75, 0, 0, 0.05, dk), zcyl(0.035, 1.15, 0, 0.02, -0.85, dk, 8), zcyl(0.05, 0.14, 0, 0.02, -1.45, dk, 8),
+    sbox(0.22, 0.22, 0.3, 0.2, -0.05, 0.1, 0x4b5a3a), sbox(0.06, 0.16, 0.06, -0.08, -0.1, 0.4, dk), sbox(0.06, 0.16, 0.06, 0.08, -0.1, 0.4, dk));
+  const m = (a) => mergeGeometries(a);
+  return (carGeo[team] = { body: m(B), wheel: m(W), turret: m(Tu), gun: m(Gn) });
+}
+const vehHitMat = new THREE.MeshBasicMaterial({ visible: false });
+function vehHitBox(group, [w, h, l]) {
+  const hit = new THREE.Mesh(new THREE.BoxGeometry(w, h, l), vehHitMat);
+  hit.position.y = h / 2; hit.visible = false;
+  group.add(hit);
+  return hit;
+}
+function shade(m) { m.castShadow = true; m.receiveShadow = true; return m; }
+function makeCar(team) {
+  const G = carGeos(team), group = new THREE.Group(), turret = new THREE.Group(), gunP = new THREE.Group();
+  group.add(shade(new THREE.Mesh(G.body, vcMat)));
+  const wheels = [];
+  for (const [x, z] of [[-1.02, -1.38], [1.02, -1.38], [-1.02, 1.38], [1.02, 1.38]]) {
+    const pivot = new THREE.Group(), w = shade(new THREE.Mesh(G.wheel, vcMat));
+    pivot.position.set(x, 0.5, z); pivot.add(w); group.add(pivot);
+    wheels.push({ pivot, w, front: z < 0 });
+  }
+  turret.position.set(0, 2.56, 0.2); gunP.position.set(0, 0.45, -0.1);
+  turret.add(shade(new THREE.Mesh(G.turret, vcMat))); gunP.add(shade(new THREE.Mesh(G.gun, vcMat)));
+  turret.add(gunP); group.add(turret);
+  const c = { kind: 'car', team, group, turret, gunP, wheels, dims: CAR.dims, box: new THREE.Box3(), yaw: 0, tyaw: 0, pitch: 0, speed: 0, vy: 0,
+    vel: new V3(), steer: 0, spin: 0, nextGun: 0, hitAt: new Map() };
+  c.hit = vehHitBox(group, CAR.dims);
+  return c;
+}
+function poseCar(c) {
+  c.group.rotation.y = c.yaw; c.turret.rotation.y = c.tyaw - c.yaw; c.gunP.rotation.x = c.pitch;
+  for (const w of c.wheels) { w.w.rotation.x = -c.spin; w.pivot.rotation.y = w.front ? c.steer : 0; }
+}
+// A modern twin-tail strike fighter: blended fuselage with side intakes, swept wings, a bubble canopy,
+// missiles on the wing pylons and an afterburner that glows with the throttle.
+const jetGeo = {};
+function jetGeos(team) {
+  if (jetGeo[team]) return jetGeo[team];
+  const body = team ? 0x6e767d : 0x9aa4ac, belly = team ? 0x8b939a : 0xbcc4ca, dark = 0x24282c, glass = 0x1d2d3b, id = TEAM_ID[team];
+  const parts = [
+    loft('z', [[-7.6, 0.03, 0.03, 0, -0.05], [-7.0, 0.22, 0.2, 0, -0.02], [-5.6, 0.5, 0.48, 0, 0.05], [-3.6, 0.72, 0.7, 0, 0.1], [-1.5, 0.95, 0.7, 0, 0.05],
+      [2.5, 1.05, 0.62, 0, 0], [5.4, 0.9, 0.55, 0, 0], [6.5, 0.62, 0.5, 0, 0]], body, { belly, seg: 18, sq: 0.8, bands: [[-7.6, -7.0, dark]] }),
+    solid(new THREE.SphereGeometry(1, 16, 10).scale(0.48, 0.52, 1.7), glass, 0, 0.6, -3.9),
+    loft('x', wingProf(5.0, 6.2, 1.4, 0.22, 1.6, -0.15, -0.12, 3.6), body, { belly, seg: 12, bands: mirror([[4.3, 5.2, id]]) }),
+    loft('x', wingProf(2.6, 2.4, 0.9, 0.1, 5.8, -0.05, 0, 1.3), body, { belly, seg: 10 }),
+    zcyl(0.55, 0.9, 0, 0, 6.9, dark, 16), zcyl(0.44, 0.95, 0, 0, 6.97, 0x0e0e0e, 16), zcyl(0.025, 0.9, 0, 0.05, -8.0, dark, 6),
+  ];
+  for (const s of [-1, 1]) {
+    parts.push(loft('z', [[-2.4, 0.02, 0.02, s * 0.95, -0.1], [-2.3, 0.3, 0.38, s * 1.0, -0.12], [1.5, 0.32, 0.4, s * 0.95, -0.12], [2.3, 0.02, 0.02, s * 0.85, -0.1]], body, { sq: 0.4, seg: 12 }),
+      sbox(0.5, 0.66, 0.05, s * 1.0, -0.12, -2.37, dark),
+      loft('y', [[0.35, 0.07, 1.55, s * 0.75, 5.0], [2.9, 0.035, 0.62, s * 1.15, 6.4], [3.0, 0.01, 0.4, s * 1.17, 6.45]], body, { seg: 10, bands: [[1.8, 2.5, id]] }),
+      sbox(0.06, 0.26, 1.1, s * 2.6, -0.32, 1.7, dark), zcyl(0.1, 2.3, s * 2.6, -0.5, 1.7, 0xe4e4dc, 8),
+      solid(new THREE.ConeGeometry(0.1, 0.35, 8).rotateX(-Math.PI / 2), 0x30363a, s * 2.6, -0.5, 0.38));
+  }
+  return (jetGeo[team] = { body: mergeGeometries(parts) });
+}
+const jetHitGeo = new THREE.BoxGeometry(12, 4, 16);
+const glowTex = radialTex([[0, 'rgba(255,240,200,1)'], [0.3, 'rgba(255,170,60,0.85)'], [0.7, 'rgba(255,80,20,0.3)'], [1, 'rgba(255,60,0,0)']]);
+function makeJet(team) {
+  const g = new THREE.Group();
+  g.rotation.order = 'YXZ';
+  const body = new THREE.Mesh(jetGeos(team).body, planeMat);
+  body.castShadow = true;
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  glow.position.set(0, 0, 7.6); glow.scale.set(2.2, 2.2, 1);
+  const hit = new THREE.Mesh(jetHitGeo, planeHitMat);
+  hit.visible = false;
+  g.add(body, glow, hit);
+  g.userData.body = body; g.userData.glow = glow; g.userData.hit = hit;
+  return g;
+}
+// Card pictures of each machine, rendered once like the operator cards.
+const vehPreviewCache = {};
+function vehPreview(kind) {
+  if (vehPreviewCache[kind]) return vehPreviewCache[kind];
+  if (!previewR) {
+    const c = document.createElement('canvas'); c.width = 200; c.height = 280;
+    previewR = new THREE.WebGLRenderer({ canvas: c, antialias: true, alpha: true, preserveDrawingBuffer: true });
+    previewR.outputColorSpace = THREE.SRGBColorSpace;
+    previewR.toneMapping = THREE.ACESFilmicToneMapping;
+  }
+  const W = 280, Hh = 150;
+  previewR.setSize(W, Hh, false);
+  const sc = new THREE.Scene();
+  sc.add(new THREE.HemisphereLight(0xdde6ff, 0x5a4a38, 1.6));
+  const key = new THREE.DirectionalLight(0xffffff, 2.8); key.position.set(-3, 4, -2); sc.add(key);
+  const rim = new THREE.DirectionalLight(0xffd8a8, 1.4); rim.position.set(3, 2, 3); sc.add(rim);
+  let obj, dist, h = 1;
+  if (kind === 'tank') { const k = makeTank('mbt0', 0, 0, 0); k.tyaw = -0.35; k.pitch = 0.06; poseTank(k); obj = k.group; dist = 13; h = 1.3; }
+  else if (kind === 'car') { const c = makeCar(0); c.tyaw = -0.5; c.steer = 0.3; poseCar(c); obj = c.group; dist = 8.5; h = 1.2; }
+  else { obj = kind === 'jet' ? makeJet(0) : makePlane(0); obj.rotation.set(0.05, 0, -0.25); dist = kind === 'jet' ? 19 : 13; h = 0; }
+  obj.rotation.y += Math.PI * 0.78;
+  sc.add(obj);
+  const cam = new THREE.PerspectiveCamera(32, W / Hh, 0.1, 100);
+  cam.position.set(0, h + dist * 0.32, dist); cam.lookAt(0, h, 0);
+  previewR.setClearColor(0x000000, 0);
+  previewR.clear();
+  previewR.render(sc, cam);
+  const url = previewR.domElement.toDataURL();
+  previewR.setSize(200, 280, false);
+  return (vehPreviewCache[kind] = url);
+}
+
+// ---- Footprints, collisions and running people over ----
+// A point in a machine's own frame: f metres ahead of its centre, r metres to its right.
+function toLocal(pos, yaw, x, z) {
+  const dx = x - pos.x, dz = z - pos.z;
+  return { f: -dx * Math.sin(yaw) - dz * Math.cos(yaw), r: dx * Math.cos(yaw) - dz * Math.sin(yaw) };
+}
+function footprintPts(p, yaw, [w, , l]) {
+  const f = fwdOf(yaw), out = [];
+  for (const a of [-0.5, 0, 0.5]) for (const b of [-0.5, 0, 0.5]) out.push([p.x + f.x * l * a + f.z * w * b, p.z + f.z * l * a - f.x * w * b]);
+  return out;
+}
+function vehBox(v) {
+  const p = v.group.position, [w, h, l] = v.dims, s = Math.abs(Math.sin(v.yaw)), c = Math.abs(Math.cos(v.yaw)), hx = (c * w + s * l) / 2, hz = (s * w + c * l) / 2;
+  v.box.min.set(p.x - hx, p.y + 0.05, p.z - hz); v.box.max.set(p.x + hx, p.y + h, p.z + hz);
+}
+// Would a machine with this footprint fit here? Probes its outline at knee to roof height.
+function vehFits(v, x, y, z, yaw) {
+  if (Math.abs(x) > mapHalf - 4 || Math.abs(z) > mapHalf - 4) return false;
+  const s = Math.sin(yaw), c = Math.cos(yaw), hw = v.dims[0] / 2 - 0.3, hl = v.dims[2] / 2 - 0.3;
+  for (const [a, b] of [[-hw, -hl], [hw, -hl], [-hw, hl], [hw, hl], [0, -hl], [0, hl], [-hw, 0], [hw, 0]]) {
+    if (!freeAt(x + a * c + b * s, y + 0.65, z - a * s + b * c, Math.min(1.3, v.dims[1] - 0.7))) return false;
+  }
+  return true;
+}
+// Ground machines ride up kerbs and low walls under 0.6 m and fall off anything higher.
+function vehGround(v, pos, dt) {
+  const top = groundBelow(pos.x, pos.y + 0.6, pos.z);
+  if (pos.y > top + 0.02) {
+    v.vy = (v.vy || 0) - GRAVITY * dt;
+    const y = pos.y + v.vy * dt;
+    if (y > top) return y;
+  }
+  v.vy = 0; return top;
+}
+// What a moving machine does to whoever it touches: kills a soldier on foot, a tank crushes a buggy, and
+// a buggy that rams another at speed (over 9 m/s, about 32 km/h) wrecks it. `thr` is the throttle, so a tank pushing into a buggy it
+// is stopped against still crushes it.
+function crushCheck(v, pos, thr, form, p, yaw) {
+  const tank = v.kind === 'tank', speed = Math.abs(v.speed), dims = v.dims;
+  if (form !== FORM.ground && form !== FORM.car) return null;
+  const pts = form === FORM.ground ? [[p.x, p.z]] : footprintPts(p, yaw, CAR.dims), margin = form === FORM.ground ? 0.55 : 0.75;
+  let ahead = null;
+  for (const [x, z] of pts) {
+    const l = toLocal(pos, v.yaw, x, z);
+    if (Math.abs(l.r) < dims[0] / 2 + margin && Math.abs(l.f) < dims[2] / 2 + margin) { ahead = l.f; break; }
+  }
+  if (ahead === null) return null;
+  const pushing = thr !== 0 && Math.sign(ahead) === Math.sign(thr);
+  if (form === FORM.ground) return speed > 1.5 || (tank && pushing) ? { dmg: 250, w: 'roadkill' } : null;
+  if (tank) return speed > 0.8 || pushing ? { dmg: 250, w: 'crush' } : null;
+  if (speed > 9 && Math.sign(ahead) === Math.sign(v.speed)) return { dmg: 250, w: 'ram', bounce: true };
+  return null;
+}
+// How far a blast at `src` is from a target: from the hull's surface for a ground machine, the middle otherwise.
+function blastDist(src, pos, yaw, form) {
+  if (form === FORM.tank || form === FORM.car) {
+    const d = form === FORM.tank ? MBT_DIMS : CAR.dims, l = toLocal(pos, yaw, src.x, src.z), y = src.y - pos.y;
+    return Math.hypot(Math.max(0, Math.abs(l.r) - d[0] / 2), Math.max(0, Math.abs(l.f) - d[2] / 2), Math.max(0, y - d[1], -y));
+  }
+  return src.distanceTo(new V3(pos.x, pos.y + (isAirForm(form) ? 0 : 1), pos.z));
+}
+const SPOT = { dims: [4.4, 2.6, 8.4] }; // a parking space big enough for any ground machine
+// Where a machine comes in: aircraft from their side's sky, ground machines on a clear pad in their base.
+function vehSpawn(kind, team, enemies = [], others = []) {
+  const side = team === 0 ? -1 : 1, toward = team === 0 ? -Math.PI / 2 : Math.PI / 2;
+  if (kind === 'plane' || kind === 'jet') return { pos: new V3(side * (mapHalf + 25), rand(85, 125), rand(-150, 150)), yaw: toward };
+  const pads = MAPS[currentMap].pads?.[team] || [];
+  // A spot is free when nothing is parked on it and nobody else is rolling out of it this instant.
+  const free = pads.filter(([x, z]) => vehFits(SPOT, x, 0, z, toward) && !others.some((o) => Math.hypot(o.x - x, o.z - z) < 7));
+  const pool = free.length ? free : pads;
+  let best = pool[Math.floor(Math.random() * pool.length)];
+  if (enemies.length && pool.length > 1) {
+    let bd = -1;
+    for (let i = 0; i < 4; i++) {
+      const c = pool[Math.floor(Math.random() * pool.length)];
+      const d = Math.min(...enemies.map((e) => (e.x - c[0]) ** 2 + (e.z - c[1]) ** 2));
+      if (d > bd) { bd = d; best = c; }
+    }
+  }
+  return best ? { pos: new V3(best[0], 0, best[1]), yaw: toward } : { pos: new V3(side * (mapHalf - 40), 0, rand(-40, 40)), yaw: toward };
+}
+
+// ---- Other players' and bots' machines ----
+const wreckMat = new THREE.MeshStandardMaterial({ color: 0x23201c, roughness: 1 });
+const wrecks = [];
+// Their machine follows their form: built when it changes, torn down when they die or leave.
+function setVehForm(rp, form) {
+  if (rp.form === form && (rp.vm || !VEH_FORMS.has(form))) return;
+  dropVeh(rp, false);
+  rp.form = form;
+  if (rp.hips) rp.hips.visible = rp.torso.visible = !VEH_FORMS.has(form);
+  const team = teamOf(rp.id) === 1 ? 1 : 0, p = rp.group.position;
+  let v = null;
+  if (form === FORM.tank) {
+    v = makeTank(team ? 'mbt1' : 'mbt0', p.x, p.z, rp.yaw);
+    Object.assign(v, { kind: 'tank', dims: MBT_DIMS, tyaw: rp.roll || rp.yaw });
+    v.group.position.y = p.y;
+    v.hit = vehHitBox(v.group, MBT_DIMS);
+    playersGroup.add(v.group);
+  } else if (form === FORM.car) {
+    v = makeCar(team);
+    v.group.position.copy(p); v.yaw = rp.yaw; v.tyaw = rp.roll || rp.yaw;
+    playersGroup.add(v.group);
+  } else if (isAirForm(form)) {
+    const g = form === FORM.jet ? makeJet(team) : makePlane(team);
+    v = { kind: formKind(form), group: g, hit: g.userData.hit, air: true };
+    rp.group.add(g);
+  }
+  if (!v) return;
+  v.driver = rp.id;
+  v.hit.userData = { pid: rp.id, part: 'body', veh: v.kind, plane: !!v.air };
+  if (!v.air) { vehBox(v); vehicles.push(v); }
+  rp.vm = v;
+  if (rp.tag) rp.tag.position.y = form === FORM.tank ? 3.9 : form === FORM.car ? 3.4 : 3.2;
+}
+function removeVeh(v, wreck) {
+  const i = vehicles.indexOf(v);
+  if (i >= 0) vehicles.splice(i, 1);
+  if (wreck && !v.air) {
+    // A burnt-out hulk stays a few seconds, smoking, then goes.
+    v.group.traverse((o) => { if (o.isMesh && o.material !== vehHitMat) o.material = wreckMat; });
+    wrecks.push({ g: v.group, t: 0 });
+  } else v.group.parent?.remove(v.group);
+}
+function dropVeh(rp, wreck) {
+  const v = rp.vm;
+  if (!v) return;
+  rp.vm = null; rp.form = undefined;
+  removeVeh(v, wreck);
+  if (rp.tag) rp.tag.position.y = 2.2;
+}
+function poseRemoteVeh(rp, dt) {
+  const v = rp.vm, dist = rp.group.position.distanceTo(camera.position);
+  rp.tag.visible = dist < 170;
+  if (!v) return;
+  if (v.air) {
+    v.group.rotation.set(rp.pitch, 0, rp.roll || 0);
+    if (v.group.userData.prop) v.group.userData.prop.rotation.z += dt * 60;
+    if (v.group.userData.glow) v.group.userData.glow.material.opacity = 0.75 + Math.random() * 0.25;
+    return;
+  }
+  const k = 1 - Math.exp(-14 * dt), oldYaw = v.yaw;
+  v.group.visible = dist < 460;
+  v.group.position.copy(rp.group.position);
+  v.yaw = rp.yaw; v.pitch = rp.pitch || 0;
+  const dy = (rp.roll || 0) - v.tyaw;
+  v.tyaw += Math.atan2(Math.sin(dy), Math.cos(dy)) * k;
+  if (v.kind === 'tank') { poseTank(v); tankBox(v); return; }
+  const turn = Math.atan2(Math.sin(v.yaw - oldYaw), Math.cos(v.yaw - oldYaw)) / Math.max(dt, 1e-3);
+  v.steer = damp(v.steer, clamp(turn * 0.3, -0.5, 0.5), 8, dt);
+  v.spin += (rp.speed || 0) * dt / 0.5;
+  poseCar(v); vehBox(v);
+}
+function clearAllVeh() {
+  for (const rp of remotes.values()) dropVeh(rp, false);
+  for (const w of wrecks) w.g.parent?.remove(w.g);
+  wrecks.length = 0;
+  for (const v of [...vehicles]) removeVeh(v, false);
+  clearMissiles();
+}
+
+// ---- Your machine ----
+const vehKindOf = (id) => (VEH_INFO[pInfo(id)?.role] ? pInfo(id).role : 'tank');
+function setupVehSpawn() {
+  clearDday();
+  const kind = vehKindOf(myId), team = myTeam() === 1 ? 1 : 0;
+  const enemies = [...remotes.values()].filter((r) => r.alive && r.has && isEnemy(r.id)).map((r) => r.group.position);
+  const sp = vehSpawn(kind, team, enemies, [...remotes.values()].filter((r) => r.alive && r.has).map((r) => r.group.position));
+  P.pos.copy(sp.pos); P.viewY = sp.pos.y; P.yaw = sp.yaw; P.pitch = kind === 'tank' || kind === 'car' ? -0.08 : 0; P.vel.set(0, 0, 0);
+  P.form = VEH_INFO[kind].form;
+  if (kind === 'tank') {
+    const k = makeTank(team ? 'mbt1' : 'mbt0', sp.pos.x, sp.pos.z, sp.yaw);
+    Object.assign(k, { kind: 'tank', team, dims: MBT_DIMS, own: true, driver: myId, aim: null, aimAt: 0, nextGun: 0, vel: new V3(), vy: 0, hitAt: new Map() });
+    k.hit = vehHitBox(k.group, MBT_DIMS);
+    playersGroup.add(k.group); tankBox(k); vehicles.push(k);
+    P.tank = k;
+  } else if (kind === 'car') {
+    const c = makeCar(team);
+    Object.assign(c, { own: true, driver: myId, yaw: sp.yaw, tyaw: sp.yaw, aim: null, aimAt: 0 });
+    c.group.position.copy(sp.pos);
+    poseCar(c); vehBox(c);
+    playersGroup.add(c.group); vehicles.push(c);
+    P.car = c;
+  } else {
+    const S = kind === 'jet' ? JET : PLANE;
+    P.flight = { spec: S, speed: S.speed, yaw: sp.yaw, pitch: 0, roll: 0, nextGun: 0, nextBomb: 0, nextMissile: 0, side: 1, crashed: false, lock: null, lockAt: 0 };
+    myPlane = kind === 'jet' ? makeJet(team) : makePlane(team);
+    scene.add(myPlane);
+    camera.position.copy(P.pos).addScaledVector(fwdOf(sp.yaw), -18).y += 5;
+  }
+  $('flighthud').classList.remove('hidden');
+  $('ammo').classList.add('hidden');
+}
+// Your machine goes: blown up (a wreck stays a moment) or just put away.
+function clearMyVeh(dead) {
+  for (const v of [P.tank?.own ? P.tank : null, P.car]) {
+    if (!v) continue;
+    if (dead) bigBoom(v.group.position, 1.2);
+    removeVeh(v, dead);
+  }
+  if (P.tank?.own) P.tank = null;
+  P.car = null;
+  $('lockbox').classList.add('hidden');
+}
+// Mouse looks round (the chase camera follows), the turret or roof gun swings toward what the crosshair is on.
+function vehAim(v, dt, now, back, up) {
+  const aim = fwdOf(P.yaw, P.pitch);
+  camera.position.lerp(P.pos.clone().addScaledVector(fwdOf(P.yaw), -back).add(new V3(0, up, 0)), 1 - Math.exp(-10 * dt));
+  camera.lookAt(camera.position.clone().addScaledVector(aim, 50));
+  if (now > v.aimAt || !v.aim) {
+    v.aimAt = now + 100;
+    tankRay.set(camera.position, aim); tankRay.far = 450;
+    const hit = tankRay.intersectObjects(mapMeshes.concat(aliveHitboxes()), false).find((h) => h.distance > back + 2);
+    v.aim = hit ? hit.point : camera.position.clone().addScaledVector(aim, 300);
+  }
+  return aim;
+}
+// Buggy handling, shared by you and the bots: throttle, brakes, the handbrake (SPACE) to slide the tail out,
+// grip that pulls the slide straight, and steering that needs speed to bite.
+function driveCar(c, pos, thr, steer, brake, dt) {
+  const S = CAR, sp = c.speed;
+  if (brake) c.speed = damp(c.speed, 0, 2.2, dt);
+  else if (thr > 0) c.speed += (sp < -0.5 ? S.brake : S.accel * thr * (1 - Math.max(0, sp) / S.speed)) * dt;
+  else if (thr < 0) c.speed -= (sp > 0.5 ? S.brake : S.accel * 0.8 * (1 - Math.max(0, -sp) / S.back)) * dt;
+  else c.speed = damp(c.speed, 0, 0.45, dt);
+  c.steer = damp(c.steer, steer * 0.55, 8, dt);
+  const bite = clamp(Math.abs(c.speed) / 6, 0, 1) * (1 - 0.35 * clamp(Math.abs(c.speed) / S.speed, 0, 1));
+  const nyaw = c.yaw + (c.steer / 0.55) * S.turn * bite * Math.sign(c.speed || 1) * (brake ? 1.4 : 1) * dt;
+  if (vehFits(c, pos.x, pos.y, pos.z, nyaw)) c.yaw = nyaw;
+  const f = fwdOf(c.yaw), grip = brake ? 1.1 : S.grip;
+  c.vel.x = damp(c.vel.x, f.x * c.speed, grip, dt); c.vel.z = damp(c.vel.z, f.z * c.speed, grip, dt);
+  const nx = pos.x + c.vel.x * dt, nz = pos.z + c.vel.z * dt;
+  c.impact = 0;
+  if (vehFits(c, nx, pos.y, nz, c.yaw)) { pos.x = nx; pos.z = nz; }
+  else if (vehFits(c, nx, pos.y, pos.z, c.yaw)) { pos.x = nx; c.vel.z *= -0.2; c.speed *= 0.8; }
+  else if (vehFits(c, pos.x, pos.y, nz, c.yaw)) { pos.z = nz; c.vel.x *= -0.2; c.speed *= 0.8; }
+  else { c.impact = Math.abs(c.speed); c.speed *= -0.25; c.vel.multiplyScalar(-0.25); }
+  pos.y = vehGround(c, pos, dt);
+  c.spin += c.speed * dt / 0.5;
+  c.group.position.copy(pos);
+}
+// Tank handling for the bots (your own tank uses updateTank): tracks turn it on the spot.
+function driveTank(k, pos, thr, steer, dt) {
+  k.speed = damp(k.speed, thr > 0 ? VTANK.speed * thr : thr < 0 ? -VTANK.back : 0, thr ? 1.2 : 2.5, dt);
+  const nyaw = k.yaw + steer * VTANK.turn * dt;
+  if (steer && vehFits(k, pos.x, pos.y, pos.z, nyaw)) { k.yaw = nyaw; k.tyaw += steer * VTANK.turn * dt; }
+  const f = fwdOf(k.yaw), nx = pos.x + f.x * k.speed * dt, nz = pos.z + f.z * k.speed * dt;
+  if (Math.abs(k.speed) > 0.05) { if (vehFits(k, nx, pos.y, nz, k.yaw)) { pos.x = nx; pos.z = nz; } else k.speed = 0; }
+  pos.y = vehGround(k, pos, dt);
+  k.vel.set(f.x * k.speed, 0, f.z * k.speed);
+}
+// Your buggy: WASD drive, SPACE handbrake, mouse aims the roof gun, click fires.
+function updateCar(dt, now, canMove) {
+  const c = P.car;
+  colIgnore = c.box;
+  const thr = canMove ? (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0) : 0;
+  const steer = canMove ? (keys.has('KeyA') ? 1 : 0) - (keys.has('KeyD') ? 1 : 0) : 0;
+  driveCar(c, P.pos, thr, steer, canMove && keys.has('Space'), canMove ? dt : 0);
+  if (c.impact > 8) { P.shake = Math.max(P.shake, Math.min(1, c.impact / 25)); playNoise(0.25, 260, 0.4); }
+  P.vel.copy(c.vel); P.grounded = true;
+  vehContacts(c, thr, now);
+  P.pitch = clamp(P.pitch, -0.35, 0.65);
+  vehAim(c, dt, now, 8.5, 3.6);
+  // The roof gun swings fast but not instantly toward the crosshair.
+  const piv = c.turret.getWorldPosition(new V3()), d = c.aim.clone().sub(piv);
+  let dy = Math.atan2(-d.x, -d.z) - c.tyaw;
+  dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+  c.tyaw += clamp(dy, -CAR.slew * dt, CAR.slew * dt);
+  c.pitch = damp(c.pitch, clamp(Math.atan2(d.y - 0.45, Math.hypot(d.x, d.z)), -0.3, 0.9), 10, dt);
+  poseCar(c); vehBox(c);
+  c.group.updateMatrixWorld(true);
+  if (canMove && mouseL && now >= c.nextGun) vehGun(c, now, CAR.gunDmg, CAR.gunRpm, 'buggy', c.gunP.localToWorld(new V3(0, 0.02, -1.55)), 0.011);
+  vehShake(dt);
+  colIgnore = null;
+  setText('flighthud', `ATTACK BUGGY  ${Math.round(Math.abs(c.speed) * 3.6)} km/h  •  SPACE handbrake  •  ${vehNextNote()}`);
+}
+// Your battle tank: WASD drives the hull (it turns on the spot), the turret follows the crosshair,
+// click fires the cannon, right-click (or F) the coax machine gun.
+function updateVehTank(dt, now, canMove) {
+  const k = P.tank, g = k.spec;
+  colIgnore = k.box;
+  const thr = canMove ? (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0) : 0;
+  const steer = canMove ? (keys.has('KeyA') ? 1 : 0) - (keys.has('KeyD') ? 1 : 0) : 0;
+  driveTank(k, P.pos, thr, steer, canMove ? dt : 0);
+  k.group.position.copy(P.pos);
+  P.vel.copy(k.vel); P.grounded = true;
+  vehContacts(k, thr, now);
+  P.pitch = clamp(P.pitch, -0.4, 0.5);
+  vehAim(k, dt, now, 10.5, 4.8);
+  const d = k.aim.clone().sub(P.pos).setY(k.aim.y - P.pos.y - g.piv[0] - g.trun[0]);
+  let dy = Math.atan2(-d.x, -d.z) - k.tyaw;
+  dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+  k.tyaw += clamp(dy, -VTANK.slew * dt, VTANK.slew * dt);
+  const wantPitch = clamp(Math.atan2(d.y, Math.hypot(d.x, d.z)), -0.14, 0.35);
+  k.pitch += clamp(wantPitch - k.pitch, -0.6 * dt, 0.6 * dt);
+  k.recoil = damp(k.recoil, 0, 5, dt);
+  poseTank(k); k.group.updateMatrixWorld(true);
+  if (mouseL && canMove && now >= k.nextShot) {
+    k.nextShot = now + VTANK.reloadMs; k.recoil = 0.4;
+    poseTank(k); k.group.updateMatrixWorld(true);
+    const dir = fwdOf(k.tyaw, k.pitch), o = k.gunP.getWorldPosition(new V3()).addScaledVector(dir, g.muz + 0.3), vel = dir.clone().multiplyScalar(VTANK.shell);
+    const r2 = (v) => Math.round(v * 100) / 100;
+    spawnGrenade('bomb', myId, o, vel, { w: 'shell', spec: SHELL, ignore: k.box });
+    net.send({ t: 'throw', k: 'bomb', p: [r2(o.x), r2(o.y), r2(o.z)], v: [r2(vel.x), r2(vel.y), r2(vel.z)] });
+    const fl = new THREE.Sprite(new THREE.SpriteMaterial({ map: flashTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+    fl.position.copy(o); fl.scale.set(4.5, 4.5, 1);
+    scene.add(fl); booms.push({ s: fl, t: 0 });
+    emit(o, dir, 'dust', 30);
+    sfx.boom(5, false);
+    P.shake = Math.max(P.shake, 0.9);
+  }
+  if ((mouseR || keys.has('KeyF')) && canMove && now >= k.nextGun) vehGun(k, now, VTANK.coaxDmg, VTANK.coaxRpm, 'coax', k.gunP.localToWorld(new V3(0.35, 0.1, -0.7)), 0.009);
+  poseTank(k); tankBox(k);
+  vehShake(dt);
+  colIgnore = null;
+  const load = k.nextShot - now;
+  setText('flighthud', `BATTLE TANK  ${Math.round(Math.abs(k.speed) * 3.6)} km/h  •  CANNON ${load > 0 ? (load / 1000).toFixed(1) + 's' : 'READY'}  •  RMB coax  •  ${vehNextNote()}`);
+}
+function vehShake(dt) {
+  const sh = P.shake * 0.03;
+  P.shake = damp(P.shake, 0, 3, dt);
+  camera.rotation.x += rand(-sh, sh); camera.rotation.y += rand(-sh, sh);
+  if (Math.abs(camera.fov - 75) > 0.01) { camera.fov = 75; camera.updateProjectionMatrix(); }
+}
+// A machine gun on a vehicle: one round from `from` toward the aim point.
+function vehGun(v, now, dmg, rpm, w, from, spread) {
+  v.nextGun = now + 60000 / rpm;
+  const dir = v.aim.clone().sub(from).normalize().add(new V3(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(spread)).normalize();
+  playersGroup.updateMatrixWorld(true);
+  raycaster.set(from, dir); raycaster.far = 420;
+  const hits = raycaster.intersectObjects(mapMeshes.concat(aliveHitboxes()), false).filter((h) => h.object !== v.hit);
+  let end = from.clone().addScaledVector(dir, 420);
+  if (hits.length) {
+    const h = hits[0], ud = h.object.userData;
+    end = h.point;
+    if (ud.pid) {
+      const rp = remotes.get(ud.pid);
+      net.send({ t: 'hit', target: ud.pid, dmg: Math.round(dmg * (isVeh() ? vehMul(rp?.form, false) : ud.plane ? PLANE.hitMul : 1)), head: false, w });
+      showHitmarker(false); sfx.hit();
+      emit(h.point, dir.clone().negate(), ud.veh || ud.plane ? 'metal' : 'blood', 6);
+    } else emit(h.point, h.face ? h.face.normal.clone() : dir.clone().negate(), ud.surf, 6);
+  }
+  tracer(from, end);
+  const r2 = (x) => Math.round(x * 100) / 100;
+  net.send({ t: 'shot', f: [r2(from.x), r2(from.y), r2(from.z)], e: [r2(end.x), r2(end.y), r2(end.z)], w: 'titan' });
+  playGun(WEAPONS.titan.snd, 0.32);
+  muzzleLight.position.copy(from); muzzleLight.intensity = 10;
+}
+// Your tank or buggy against everyone near it: run them over, crush them, ram them.
+function vehContacts(v, thr, now) {
+  for (const rp of remotes.values()) {
+    if (!rp.alive || !rp.has || !isEnemy(rp.id)) continue;
+    const p = rp.group.position, f = rp.form || 0;
+    if (Math.abs(p.x - P.pos.x) > 9 || Math.abs(p.z - P.pos.z) > 9 || Math.abs(p.y - P.pos.y) > 2.5) continue;
+    const res = crushCheck(v, P.pos, thr, f, p, rp.vm?.yaw ?? rp.yaw);
+    if (!res || (v.hitAt.get(rp.id) || 0) > now) continue;
+    v.hitAt.set(rp.id, now + (res.w === 'ram' ? 900 : 2000));
+    net.send({ t: 'hit', target: rp.id, dmg: res.dmg, head: false, w: res.w });
+    showHitmarker(res.dmg >= 100);
+    playNoise(0.35, res.w === 'roadkill' ? 500 : 180, 0.55);
+    P.shake = Math.max(P.shake, res.w === 'ram' ? 0.9 : 0.5);
+    if (res.bounce) { v.speed *= -0.3; v.vel.multiplyScalar(-0.3); }
+  }
+}
+// Strike jet missiles lock onto the enemy closest to the nose, inside a cone in front.
+function jetLock(f) {
+  const fwd = fwdOf(f.yaw, f.pitch);
+  let best = null, bd = JET.lockDot;
+  for (const rp of remotes.values()) {
+    if (!rp.alive || !rp.has || !isEnemy(rp.id)) continue;
+    const c = rp.group.position.clone();
+    if (!isAirForm(rp.form)) c.y += 1;
+    const to = c.sub(P.pos), dist = to.length();
+    if (dist > JET.lockRange || dist < 20) continue;
+    const dot = to.dot(fwd) / dist;
+    if (dot > bd) { bd = dot; best = rp; }
+  }
+  return best ? best.id : null;
+}
+function fireMissile(now) {
+  const f = P.flight, r2 = (v) => Math.round(v * 100) / 100;
+  f.nextMissile = now + JET.missileMs;
+  f.side = -f.side;
+  const fwd = fwdOf(f.yaw, f.pitch), right = new V3(Math.cos(f.yaw), 0, -Math.sin(f.yaw));
+  const o = P.pos.clone().addScaledVector(right, f.side * 2.6).add(new V3(0, -0.6, 0)), vel = fwd.multiplyScalar(f.speed + 25);
+  launchMissile(myId, o, vel, f.lock);
+  net.send({ t: 'throw', k: 'missile', p: [r2(o.x), r2(o.y), r2(o.z)], v: [r2(vel.x), r2(vel.y), r2(vel.z)], tg: f.lock });
+}
+const vehNextNote = () => {
+  const next = pInfo(myId)?.role;
+  return next && VEH_INFO[next] && next !== formKind(P.form) ? `NEXT: ${VEH_INFO[next].name}` : '1–4 next machine';
+};
+// The status line along the bottom and the missile lock box.
+function updateVehHud(now) {
+  if (!P.alive) return;
+  const f = P.flight;
+  if (f && !f.crashed) {
+    const S = f.spec, jet = S === JET;
+    let weap;
+    if (jet) {
+      if (now > f.lockAt) { f.lockAt = now + 120; f.lock = jetLock(f); }
+      weap = `MISSILE ${now >= f.nextMissile ? (f.lock != null ? 'LOCKED — RIGHT CLICK' : 'READY') : '…'}`;
+    } else weap = `BOMB ${now >= f.nextBomb ? 'READY' : '…'}`;
+    const warn = missiles.some((m) => m.tg === myId) ? '   ⚠ MISSILE INCOMING' : '';
+    setText('flighthud', `${VEH_INFO[jet ? 'jet' : 'plane'].name}   ${Math.round(f.speed * 3.6)} km/h   ALT ${Math.round(P.pos.y)} m   ${weap}${warn}   ${vehNextNote()}`);
+    const lb = $('lockbox'), rp = jet && f.lock != null ? remotes.get(f.lock) : null;
+    if (rp) {
+      const c = rp.group.position.clone();
+      if (!isAirForm(rp.form)) c.y += 1;
+      c.project(camera);
+      if (c.z < 1) {
+        lb.classList.remove('hidden');
+        lb.style.left = `${((c.x + 1) / 2) * innerWidth}px`; lb.style.top = `${((1 - c.y) / 2) * innerHeight}px`;
+      } else lb.classList.add('hidden');
+    } else lb.classList.add('hidden');
+  }
+}
+
+// ---- Missiles ----
+const missiles = [];
+const missileGeo = mergeGeometries([zcyl(0.11, 2.2, 0, 0, 0, 0xe6e6de, 10), solid(new THREE.ConeGeometry(0.11, 0.4, 10).rotateX(Math.PI / 2), 0x30363a, 0, 0, 1.3),
+  ...[0, 1, 2, 3].map((i) => solid(new THREE.BoxGeometry(0.02, 0.36, 0.3).rotateZ(i * Math.PI / 2), 0x30363a, 0, 0, -0.95))]);
+const puffs = [];
+function launchMissile(owner, pos, vel, tg) {
+  const mesh = new THREE.Mesh(missileGeo, planeMat);
+  mesh.position.copy(pos);
+  scene.add(mesh);
+  missiles.push({ owner, pos: pos.clone(), vel: vel.clone(), tg: tg ?? null, t: 0, mesh, puffT: 0 });
+  const d = pos.distanceTo(camera.position);
+  playNoise(0.7, 900, 0.4 / (1 + d / 30));
+}
+function missileAim(id) {
+  if (id == null) return null;
+  if (id === myId) return P.alive ? P.pos.clone().setY(P.pos.y + (P.flight ? 0 : 1)) : null;
+  const rp = remotes.get(id);
+  if (!rp || !rp.alive || !rp.has) return null;
+  return rp.group.position.clone().setY(rp.group.position.y + (isAirForm(rp.form) ? 0 : 1));
+}
+function puff(pos, size, life, color = 0xd8d8d8) {
+  let p = puffs.find((x) => x.t >= x.life);
+  if (!p) {
+    if (puffs.length >= 260) return;
+    p = { s: new THREE.Sprite(new THREE.SpriteMaterial({ map: smokeTex, transparent: true, depthWrite: false })), t: 0, life: 1 };
+    scene.add(p.s); puffs.push(p);
+  }
+  p.s.visible = true; p.s.position.copy(pos); p.s.material.color.setHex(color); p.t = 0; p.life = life; p.size = size;
+}
+function updatePuffs(dt) {
+  for (const p of puffs) {
+    if (p.t >= p.life) continue;
+    p.t += dt;
+    const k = p.t / p.life;
+    p.s.scale.setScalar(p.size * (0.5 + k * 1.6));
+    p.s.material.opacity = 0.55 * (1 - k);
+    p.s.position.y += dt * 0.8;
+    if (p.t >= p.life) p.s.visible = false;
+  }
+}
+function updateMissiles(dt) {
+  for (let i = missiles.length - 1; i >= 0; i--) {
+    const m = missiles[i];
+    m.t += dt;
+    const tp = missileAim(m.tg), speed = Math.min(150, m.vel.length() + 70 * dt);
+    if (tp && m.t > 0.2) {
+      const want = tp.clone().sub(m.pos).normalize(), cur = m.vel.clone().normalize(), ang = cur.angleTo(want);
+      if (ang > 1e-4) cur.lerp(want, Math.min(1, MISSILE.turn * dt / ang)).normalize();
+      m.vel.copy(cur).multiplyScalar(speed);
+    } else m.vel.setLength(speed);
+    let boom = m.t > MISSILE.life;
+    const steps = Math.max(1, Math.ceil(speed * dt / 0.8));
+    for (let s = 0; s < steps && !boom; s++) {
+      m.pos.addScaledVector(m.vel, dt / steps);
+      if (m.pos.y < 0.15 || grenadeInSolid(m.pos) || (tp && m.pos.distanceTo(tp) < MISSILE.fuse)) boom = true;
+    }
+    m.mesh.position.copy(m.pos);
+    m.mesh.lookAt(m.pos.clone().add(m.vel));
+    m.puffT -= dt;
+    if (m.puffT <= 0) { m.puffT = 0.025; puff(m.pos.clone().addScaledVector(m.vel, -0.012), 1.1, 1.3); }
+    if (boom) { scene.remove(m.mesh); missiles.splice(i, 1); explodeMissile(m); }
+  }
+}
+function explodeMissile(m) {
+  bigBoom(m.pos, 0.6);
+  if (m.owner === myId) {
+    let hit = false;
+    for (const rp of remotes.values()) {
+      if (!rp.alive || !rp.has || !isEnemy(rp.id)) continue;
+      const d = blastDist(m.pos, rp.group.position, rp.vm?.yaw ?? rp.yaw, rp.form || 0), direct = rp.id === m.tg && d < MISSILE.fuse + 1.5;
+      if (!direct && d >= MISSILE.radius) continue;
+      const dmg = (direct ? MISSILE.maxDmg : MISSILE.maxDmg * 0.8 * (1 - d / MISSILE.radius)) * (isVeh() ? vehMul(rp.form, true) : 1);
+      net.send({ t: 'hit', target: rp.id, dmg: Math.round(dmg), head: false, w: 'missile' });
+      hit = true;
+    }
+    if (hit) { showHitmarker(false); sfx.hit(); }
+  } else (offline || botDirector)?.missileDamage?.(m.owner, m.pos, m.tg);
+}
+function clearMissiles() {
+  for (const m of missiles) scene.remove(m.mesh);
+  missiles.length = 0;
+  for (const p of puffs) { p.t = p.life; p.s.visible = false; }
+}
+function updateWrecks(dt) {
+  for (let i = wrecks.length - 1; i >= 0; i--) {
+    const w = wrecks[i];
+    w.t += dt;
+    if (Math.random() < dt * 14) puff(w.g.position.clone().add(new V3(rand(-1, 1), 2 + rand(0, 1), rand(-1, 1))), 2.6, 2.4, 0x3a3836);
+    if (Math.random() < dt * 6 && w.t < 4) emit(w.g.position.clone().setY(w.g.position.y + 1.5), new V3(0, 1, 0), 'metal', 3);
+    if (w.t > 9) { w.g.parent?.remove(w.g); wrecks.splice(i, 1); }
+  }
+}
+// Every frame: missiles, smoke, wrecks, and your machine's status line.
+function updateVeh(dt, now) {
+  updateMissiles(dt);
+  updatePuffs(dt);
+  updateWrecks(dt);
+  if (isVeh() && ui === 'hud') updateVehHud(now);
+  else if (!$('lockbox').classList.contains('hidden')) $('lockbox').classList.add('hidden');
+}
+
+// ---- Picking your machine ----
+function vehCards(container, selected, keysHint) {
+  container.innerHTML = '';
+  VEH_KINDS.forEach((key, i) => {
+    const el = document.createElement('button');
+    el.className = 'card veh' + (key === selected ? ' sel' : '');
+    el.innerHTML = `<img alt="" src="${vehPreview(key)}"><div class="ct">${keysHint ? `<kbd>${i + 1}</kbd>` : ''}${VEH_INFO[key].name}</div><div class="cd">${VEH_INFO[key].desc}</div>`;
+    el.onclick = () => pickVeh(key);
+    container.appendChild(el);
+  });
+}
+function pickVeh(key) {
+  if (!VEH_INFO[key]) return;
+  settings.vehKind = key; saveSettings();
+  if (match || (room && !offline)) net.send({ t: 'setRole', role: key, veh: true });
+  refreshRoleViews();
+}
+const pickBotVeh = () => { const r = Math.random(); return r < 0.35 ? 'tank' : r < 0.6 ? 'car' : r < 0.85 ? 'plane' : 'jet'; };
+// Each side fields the same mix (per eight: three tanks, two buggies, two fighters, one jet). People's picks come
+// out of their side's mix first and bots fill what is left, so no side ends up with four jets. Same as server.py.
+const VEH_MIX = ['tank', 'car', 'plane', 'tank', 'jet', 'car', 'plane', 'tank'];
+function vehMix(taken) {
+  const pool = [...VEH_MIX];
+  for (const r of taken) { const i = pool.indexOf(r); if (i >= 0) pool.splice(i, 1); else pool.pop(); }
+  return pool.sort(() => Math.random() - 0.5);
+}
+// Straight-line sight check between two machines that ignores both of their own hulls.
+function vehLos(a, b) {
+  const d = b.clone().sub(a), len = d.length(), cut = Math.min(4.5, len * 0.3);
+  d.divideScalar(len || 1);
+  return segmentClear(a.clone().addScaledVector(d, cut), b.clone().addScaledVector(d, -cut));
+}
+function vehPathClear(pos, a, len, hw) {
+  const f = fwdOf(a), rx = -f.z, rz = f.x;
+  for (const s of [-1, 0, 1]) {
+    const o = new V3(pos.x + rx * hw * s, pos.y + 0.9, pos.z + rz * hw * s), e = o.clone().addScaledVector(f, len);
+    if (Math.abs(e.x) > mapHalf - 6 || Math.abs(e.z) > mapHalf - 6 || !segmentClear(o, e)) return false;
+  }
+  return true;
+}
+// Somewhere worth driving to when there is nobody to fight: the town, the mesas, the enemy's side.
+function vehRoamPoint(team) {
+  const side = team === 0 ? 1 : -1;
+  for (let i = 0; i < 20; i++) {
+    const p = navPts[Math.floor(Math.random() * navPts.length)];
+    if (p.x * side > -mapHalf * 0.35 && p.x * side < mapHalf * 0.6 && clearArea(p.x, p.z, 4)) return p.clone();
+  }
+  return new V3(rand(-40, 40), 0, rand(-40, 40));
+}
+const entYaw = (t) => (t.ent.isMe ? (P.tank || P.car || P.flight)?.yaw ?? P.yaw : t.ent.yaw ?? 0);
+const entVel = (t) => (t.ent.isMe ? P.vel : t.ent.vel || new V3());
+
+// ---- Bots in machines (offline, and on the host online) ----
+Object.assign(LocalMatch.prototype, {
+  spawnVehBot(b) {
+    if (!VEH_INFO[b.role]) b.role = pickBotVeh();
+    const now = serverNow(), kind = b.role, sp = vehSpawn(kind, b.team, this.targets(b).map((t) => t.pos), this.all.filter((p) => p !== b && p.alive && !p.flight).map((p) => (p.isMe ? P.pos : p.pos)));
+    b.pos.copy(sp.pos); b.vel.set(0, 0, 0); b.grounded = true; b.yaw = sp.yaw; b.pitch = 0; b.roll = 0; b.sentAt = 0;
+    b.form = VEH_INFO[kind].form; b.ride = b.jump = null; b.wid = 'titan';
+    if (kind === 'plane' || kind === 'jet') {
+      const S = kind === 'jet' ? JET : PLANE;
+      b.flight = { spec: S, speed: S.speed, nextGun: 0, burst: 0, nextBomb: performance.now() + rand(3000, 7000), nextMissile: now + rand(6000, 12000), tgt: null, tgtT: 0, pull: 0 };
+      b.veh = null;
+    } else {
+      b.flight = null;
+      b.veh = { kind, dims: kind === 'tank' ? MBT_DIMS : CAR.dims, speed: 0, yaw: sp.yaw, tyaw: sp.yaw, pitch: 0, vy: 0, vel: new V3(), steer: 0, spin: 0,
+        nextShot: now + rand(1500, 3000), nextGun: 0, burst: 0, tgt: null, tgtT: 0, reactAt: 0, goal: null, goalT: 0, head: sp.yaw, headT: 0,
+        stuckT: 0, lastPos: b.pos.clone(), revUntil: 0, revSteer: 1, orbit: Math.random() < 0.5 ? 0.7 : -0.7, hitAt: new Map() };
+      b.roll = sp.yaw;
+    }
+    b.ai = this.freshAI(b.pos);
+  },
+  updateVehBot(b, dt, now) {
+    if (b.flight) this.updateVehBotAir(b, dt, now); else if (b.veh) this.updateVehBotGround(b, dt, now);
+  },
+  // Tanks hold at range and shell, run buggies down when they're close; buggies circle and shoot, or ram.
+  updateVehBotGround(b, dt, now) {
+    const v = b.veh, d = this.diff, tank = v.kind === 'tank';
+    colIgnore = remotes.get(b.id)?.vm?.box || null;
+    v.tgtT -= dt;
+    if (v.tgtT <= 0) {
+      v.tgtT = rand(0.35, 0.6);
+      const eye = new V3(b.pos.x, b.pos.y + 2.3, b.pos.z), cands = [];
+      for (const t of this.targets(b)) {
+        const air = isAirForm(t.ent.form);
+        if (air && tank) continue;
+        const dist = t.pos.distanceTo(b.pos);
+        if (dist > (air ? 150 : 210)) continue;
+        cands.push({ t, s: dist * (air ? 1.5 : 1) * (v.tgt?.id === t.id ? 0.6 : 1) });
+      }
+      cands.sort((a, c) => a.s - c.s);
+      const was = v.tgt?.id;
+      v.tgt = null;
+      for (const { t } of cands.slice(0, 4)) if (vehLos(eye, t.pos.clone().setY(t.pos.y + (isAirForm(t.ent.form) ? 0 : 1.2)))) { v.tgt = t; break; }
+      if (v.tgt && v.tgt.id !== was) v.reactAt = now + d.react * rand(1.2, 2);
+    }
+    if (v.tgt && !v.tgt.ent.alive) v.tgt = null;
+    const T = v.tgt, Tair = T && isAirForm(T.ent.form);
+    // Where to go.
+    let goal = null, direct = false;
+    if (T && !Tair) {
+      const dist = Math.hypot(T.pos.x - b.pos.x, T.pos.z - b.pos.z), soft = T.ent.form === FORM.car || T.ent.form === FORM.ground;
+      if (tank) { if (soft && dist < 38) { goal = T.pos; direct = true; } else if (dist > 85) goal = T.pos; }
+      else if (soft && dist < 50 && b.id % 3 !== 0) { goal = T.pos; direct = dist < 28; }
+      else {
+        const a = Math.atan2(b.pos.z - T.pos.z, b.pos.x - T.pos.x) + v.orbit;
+        goal = new V3(T.pos.x + Math.cos(a) * 32, 0, T.pos.z + Math.sin(a) * 32);
+      }
+    } else if (!T || !tank) {
+      v.goalT -= dt;
+      if (!v.goal || v.goalT <= 0 || Math.hypot(v.goal.x - b.pos.x, v.goal.z - b.pos.z) < 14) { v.goal = vehRoamPoint(b.team); v.goalT = rand(15, 30); }
+      goal = v.goal;
+    }
+    let thr = 0, steer = 0;
+    if (now < v.revUntil) { thr = -1; steer = v.revSteer; }
+    else if (goal) {
+      v.headT -= dt;
+      if (direct) v.head = Math.atan2(-(goal.x - b.pos.x), -(goal.z - b.pos.z));
+      else if (v.headT <= 0) {
+        v.headT = 0.3;
+        const base = Math.atan2(-(goal.x - b.pos.x), -(goal.z - b.pos.z)), look = clamp(Math.abs(v.speed) * 0.9 + 7, 8, 24);
+        v.head = null;
+        for (const off of [0, 0.35, -0.35, 0.75, -0.75, 1.2, -1.2, 1.8, -1.8, 2.5, -2.5]) if (vehPathClear(b.pos, base + off, look, v.dims[0] / 2 + 0.4)) { v.head = base + off; break; }
+        if (v.head === null) { v.revUntil = now + 1200; v.revSteer = Math.random() < 0.5 ? 1 : -1; }
+      }
+      if (v.head !== null) {
+        const err = Math.atan2(Math.sin(v.head - v.yaw), Math.cos(v.head - v.yaw));
+        steer = clamp(err * 2.5, -1, 1);
+        thr = tank ? (Math.abs(err) < 0.5 ? 1 : 0) : Math.abs(err) < 1.3 ? 1 : 0.45;
+      }
+    } else if (T && tank) {
+      // Holding and shooting: swing the hull round to face the target.
+      const err = Math.atan2(Math.sin(Math.atan2(-(T.pos.x - b.pos.x), -(T.pos.z - b.pos.z)) - v.yaw), Math.cos(Math.atan2(-(T.pos.x - b.pos.x), -(T.pos.z - b.pos.z)) - v.yaw));
+      if (Math.abs(err) > 0.6) steer = Math.sign(err) * 0.6;
+    }
+    v.stuckT += dt;
+    if (v.stuckT > 1.6) {
+      if (thr > 0 && b.pos.distanceTo(v.lastPos) < 1.5 && now > v.revUntil) { v.revUntil = now + 1300; v.revSteer = -(Math.sign(steer) || 1); }
+      v.stuckT = 0; v.lastPos.copy(b.pos);
+    }
+    if (tank) driveTank(v, b.pos, thr, steer, dt);
+    else { v.group = v.group || { position: new V3() }; driveCar(v, b.pos, thr, steer, false, dt); }
+    b.yaw = v.yaw; b.vel.copy(v.vel);
+    // Whatever it drives into.
+    for (const t of this.targets(b)) {
+      if (isAirForm(t.ent.form) || Math.abs(t.pos.x - b.pos.x) > 9 || Math.abs(t.pos.z - b.pos.z) > 9 || Math.abs(t.pos.y - b.pos.y) > 2.5) continue;
+      const res = crushCheck(v, b.pos, thr, t.ent.form || 0, t.pos, entYaw(t));
+      if (!res || (v.hitAt.get(t.id) || 0) > now) continue;
+      v.hitAt.set(t.id, now + (res.w === 'ram' ? 900 : 2000));
+      if (res.bounce) { v.speed *= -0.3; v.vel.multiplyScalar(-0.3); }
+      this.applyHit(b, t.ent, res.dmg, false, res.w);
+    }
+    // Turret: lead the target, allow for the shell's drop, fire when on.
+    if (T) {
+      const sy = Math.sin(v.yaw), cy = Math.cos(v.yaw);
+      const piv = tank ? new V3(b.pos.x + 0.3 * sy, b.pos.y + 1.86, b.pos.z + 0.3 * cy) : new V3(b.pos.x + 0.2 * sy, b.pos.y + 3.0, b.pos.z + 0.2 * cy);
+      const aim = T.pos.clone().setY(T.pos.y + (Tair ? 0 : 1.1)), dist = aim.distanceTo(piv), tt = dist / (tank ? VTANK.shell : 500);
+      aim.addScaledVector(entVel(T), tt * (0.4 + d.acc));
+      const dx = aim.x - piv.x, dz = aim.z - piv.z, hz = Math.hypot(dx, dz);
+      const wantYaw = Math.atan2(-dx, -dz), wantPitch = Math.atan2(aim.y - piv.y + (tank ? 2.5 * tt * tt : 0), hz);
+      let err = Math.atan2(Math.sin(wantYaw - v.tyaw), Math.cos(wantYaw - v.tyaw));
+      const slew = (tank ? VTANK.slew : CAR.slew * 0.6) * dt;
+      v.tyaw += clamp(err, -slew, slew);
+      err = Math.atan2(Math.sin(wantYaw - v.tyaw), Math.cos(wantYaw - v.tyaw));
+      v.pitch = damp(v.pitch, clamp(wantPitch, tank ? -0.14 : -0.3, tank ? 0.35 : 0.9), 6, dt);
+      const clear = now >= v.reactAt;
+      if (tank && clear && Math.abs(err) < 0.03 && now >= v.nextShot && dist < 230) {
+        v.nextShot = now + VTANK.reloadMs * rand(1.05, 1.5);
+        const sp = (1 - d.acc) * 0.022, dir = fwdOf(v.tyaw + rand(-sp, sp), v.pitch + rand(-sp, sp) * 0.6);
+        const o = piv.clone().add(new V3(-1.95 * Math.sin(v.tyaw), 0.45, -1.95 * Math.cos(v.tyaw))).addScaledVector(dir, 5.6);
+        b.lastShot = now;
+        this.throwOut('bomb', b, o, dir.multiplyScalar(VTANK.shell), { w: 'shell', spec: SHELL, ignore: colIgnore });
+      } else if (!tank && clear && Math.abs(err) < 0.1 && now >= v.nextGun && dist < (Tair ? 130 : 150)) {
+        v.nextGun = now + 60000 / CAR.gunRpm * 1.3;
+        if (++v.burst > 14) { v.burst = 0; v.nextGun = now + rand(600, 1300); }
+        b.lastShot = now;
+        const hit = Math.random() < d.acc * clamp(1 - dist / 170, 0.25, 1) * (Tair ? 0.45 : 0.9);
+        const o = piv.clone().add(new V3(0, 0.45, 0)).addScaledVector(fwdOf(v.tyaw, v.pitch), 1.6);
+        const end = hit ? aim : aim.clone().add(new V3(rand(-3, 3), rand(-1, 2), rand(-3, 3)));
+        this.send({ t: 'shot', id: b.id, f: [o.x, o.y, o.z], e: [end.x, end.y, end.z], w: 'titan' });
+        if (hit) this.applyHit(b, T.ent, CAR.gunDmg * vehMul(T.ent.form, false), false, 'buggy');
+      }
+    } else {
+      const err = Math.atan2(Math.sin(v.yaw - v.tyaw), Math.cos(v.yaw - v.tyaw));
+      v.tyaw += clamp(err, -dt, dt); v.pitch = damp(v.pitch, 0, 3, dt);
+    }
+    b.pitch = v.pitch; b.roll = v.tyaw;
+    colIgnore = null;
+  },
+  // Fighters dogfight other aircraft and dive on ground machines; props drop bombs, jets fire missiles.
+  updateVehBotAir(b, dt, now) {
+    const f = b.flight, S = f.spec, d = this.diff, jet = S === JET;
+    f.tgtT -= dt;
+    if (f.tgtT <= 0 || (f.tgt && !f.tgt.ent.alive)) {
+      f.tgtT = rand(5, 9);
+      const foes = this.targets(b), near = (l) => l.sort((a, c) => a.pos.distanceTo(b.pos) - c.pos.distanceTo(b.pos))[Math.floor(Math.random() * Math.min(2, l.length))];
+      const air = foes.filter((t) => isAirForm(t.ent.form) && t.pos.distanceTo(b.pos) < 360), ground = foes.filter((t) => !isAirForm(t.ent.form));
+      f.tgt = air.length && (Math.random() < (jet ? 0.6 : 0.45) || !ground.length) ? near(air) : ground.length ? near(ground) : null;
+    }
+    const T = f.tgt, dog = T && isAirForm(T.ent.form);
+    const horiz = T ? Math.hypot(T.pos.x - b.pos.x, T.pos.z - b.pos.z) : 0;
+    let tx, ty, tz;
+    if (T && dog) {
+      const lead = T.pos.clone().addScaledVector(entVel(T), clamp(b.pos.distanceTo(T.pos) / 300, 0, 1));
+      tx = lead.x; ty = lead.y; tz = lead.z;
+    } else if (T) {
+      if (now < f.pull) { const fw = fwdOf(b.yaw); tx = b.pos.x + fw.x * 200; tz = b.pos.z + fw.z * 200; ty = 120; }
+      else if (jet || horiz > 240) { tx = T.pos.x; tz = T.pos.z; ty = jet && horiz < 240 ? T.pos.y + 1 : 80; }
+      else { tx = T.pos.x; tz = T.pos.z; ty = 55; }
+      if (jet && horiz < 240 && (horiz < 60 || b.pos.y < 26)) f.pull = now + 3200;
+    } else { const a = now / 9000 + b.id; tx = Math.sin(a) * 130; tz = Math.cos(a) * 130; ty = 100; }
+    const edge = mapHalf + 40;
+    if (Math.abs(b.pos.x) > edge || Math.abs(b.pos.z) > edge) { tx = 0; tz = 0; ty = 100; }
+    f.speed = damp(f.speed, dog && b.pos.distanceTo(T.pos) > 150 ? S.max * 0.92 : S.speed, 1, dt);
+    const rate = S.turn * 0.85 * dt * clamp(f.speed / S.speed, 0.7, 1.2);
+    const dx = tx - b.pos.x, dz = tz - b.pos.z, hz = Math.hypot(dx, dz) || 1;
+    const bombRun = T && !dog && !jet && hz < 30;
+    const wantYaw = bombRun ? b.yaw : Math.atan2(-dx, -dz);
+    let wantPitch = clamp(Math.atan2(ty - b.pos.y, hz), -0.6, 0.45);
+    if (b.pos.y < 28 && !(jet && T && !dog && now >= f.pull && b.pos.y > 18)) wantPitch = Math.max(wantPitch, 0.3);
+    if (b.pos.y > S.ceiling) wantPitch = Math.min(wantPitch, -0.1);
+    const dyaw = Math.atan2(Math.sin(wantYaw - b.yaw), Math.cos(wantYaw - b.yaw));
+    b.yaw += clamp(dyaw, -rate, rate);
+    b.pitch += clamp(wantPitch - b.pitch, -rate, rate);
+    b.roll = damp(b.roll || 0, clamp(-dyaw * 1.6, -1.1, 1.1), 3, dt);
+    const fwd = fwdOf(b.yaw, b.pitch);
+    b.pos.addScaledVector(fwd, f.speed * dt);
+    b.vel.copy(fwd).multiplyScalar(f.speed);
+    if (b.pos.y < 1.5 || (b.pos.y < 60 && !freeAt(b.pos.x, b.pos.y - 0.6, b.pos.z, 1.2))) { this.killSelf(b, 'crash'); return; }
+    if (!T) return;
+    const aimAt = T.pos.clone().setY(T.pos.y + (dog ? 0 : 1)), to = aimAt.clone().sub(b.pos), dist = to.length(), dot = fwd.dot(to.divideScalar(dist || 1));
+    if (now >= f.nextGun && dist < 260 && dot > 0.985) {
+      // Bursts of about two seconds, then a breather, so a fighter on your tail doesn't shred you instantly.
+      f.nextGun = now + 60000 / S.gunRpm * 1.5;
+      if (++f.burst > 22) { f.burst = 0; f.nextGun = now + rand(1400, 2800); }
+      b.lastShot = now;
+      const hit = Math.random() < d.acc * 0.3 * clamp(1 - dist / 260, 0.15, 1);
+      const end = hit ? aimAt : aimAt.clone().add(new V3(rand(-4, 4), rand(-3, 3), rand(-4, 4)));
+      this.send({ t: 'shot', id: b.id, f: [b.pos.x + fwd.x * 4, b.pos.y + fwd.y * 4, b.pos.z + fwd.z * 4], e: [end.x, end.y, end.z], w: 'mg' });
+      if (hit) this.applyHit(b, T.ent, S.gunDmg * vehMul(T.ent.form, false), false, jet ? 'cannon' : 'mg');
+    }
+    if (jet && now >= f.nextMissile && dot > JET.lockDot && dist < JET.lockRange && dist > 40) {
+      f.nextMissile = now + rand(9000, 15000);
+      const right = new V3(Math.cos(b.yaw), 0, -Math.sin(b.yaw)), o = b.pos.clone().addScaledVector(right, Math.random() < 0.5 ? 2.6 : -2.6).add(new V3(0, -0.6, 0));
+      this.throwOut('missile', b, o, fwd.clone().multiplyScalar(f.speed + 25), { tg: T.id });
+    }
+    if (!jet && !dog && performance.now() >= f.nextBomb) {
+      const throwLen = f.speed * 0.9 * Math.sqrt(Math.max(0, 2 * (b.pos.y - T.pos.y) / 20));
+      if (Math.abs(horiz - throwLen) < 9 && Math.abs(dyaw) < 0.2) {
+        f.nextBomb = performance.now() + rand(4000, 7000);
+        this.throwOut('bomb', b, b.pos.clone().add(new V3(0, -1.4, 0)), fwd.clone().multiplyScalar(f.speed * 0.9).add(new V3(0, -3, 0)), { w: 'bomb' });
+      }
+    }
+  },
+  // A bot's missile went off: it hurts whoever it reached, and anyone close.
+  missileDamage(ownerId, pos, tg) {
+    const owner = this.all.find((p) => p.id === ownerId);
+    if (!owner || owner.isMe) return;
+    for (const t of this.targets(owner)) {
+      const dd = blastDist(pos, t.pos, entYaw(t), t.ent.form || 0), direct = t.id === tg && dd < MISSILE.fuse + 1.5;
+      if (!direct && dd >= MISSILE.radius) continue;
+      this.applyHit(owner, t.ent, (direct ? MISSILE.maxDmg : MISSILE.maxDmg * 0.8 * (1 - dd / MISSILE.radius)) * vehMul(t.ent.form, true), false, 'missile');
+    }
+  },
+});
+
+// ---- Red Mesa: the Vehicle Warfare map ----
+MATDEFS.rock_red = { color: 0xa45f3d, rough: 1, surf: 'sand' };
+MATDEFS.rock_tan = { color: 0xc08a5c, rough: 1, surf: 'sand' };
+// A desert highway through a crossroads town, red mesas to hide behind, and an airbase at each end
+// where that side's ground machines roll out of the parking spots and its aircraft come in overhead.
+MAPS.mesa = {
+  name: 'RED MESA', desc: 'Vehicle Warfare • highway town, mesas and two airbases', half: 250, mode: 'veh', merge: true,
+  zones: { dom: [], hp: [] },
+  // Each side's parking spots: three rows of four inside its base, facing the enemy.
+  pads: [0, 1].map((t) => { const s = t ? 1 : -1, out = []; for (const x of [190, 176, 162]) for (const z of [-36, -12, 12, 36]) out.push([s * x, z]); return out; }),
+  env: { sky: [0x4a7cc0, 0xf0caa0], fog: [0xe6c39a, 170, 720], sun: [0xffc27a, 4.2, [-80, 42, 30]], hemi: [0xbfd0ea, 0x8a5a34, 0.85], exposure: 1.0, cloud: 0.35, rays: 0.6, motes: [0xffe2b4, 0.35, 0.25, 1.6] },
+  build(b) {
+    const H = 250, r = mulberry32(731), flat = { collide: false, ray: false, shadow: false };
+    b.box(0, -1, 0, 1600, 1, 1600, 'sand', { collide: false, shadow: false });
+    // Highway east to west between the bases, a road north to south through town, dashed centre lines.
+    b.decal(0, 0, 318, 12, 'asphalt');
+    for (const s of [-1, 1]) b.decal(0, s * 138, 10, 264, 'asphalt');
+    for (let x = -156; x <= 156; x += 9) if (Math.abs(x) > 8) b.box(x, 0.015, 0, 4, 0.01, 0.22, 'paint_white', flat);
+    for (let z = -264; z <= 264; z += 9) if (Math.abs(z) > 8) b.box(0, 0.015, z, 0.22, 0.01, 4, 'paint_white', flat);
+    // The town at the crossroads.
+    const town = [
+      [-24, -18, 12, 10, 5, 'sw'], [-44, -20, 10, 12, 4.2, 'se'], [-26, -40, 14, 10, 6, 'n'],
+      [24, -18, 12, 10, 4.5, 'se'], [44, -22, 12, 12, 5.5, 'sw'], [26, -42, 10, 10, 4, 'n'],
+      [-24, 18, 12, 10, 4.5, 'nw'], [-46, 20, 12, 10, 5, 'ne'], [-28, 40, 10, 12, 4, 's'],
+      [24, 20, 12, 10, 6, 'ne'], [46, 22, 10, 12, 4.2, 'nw'], [28, 42, 12, 10, 5, 's'],
+    ];
+    for (const [x, z, w, d, h, doors] of town) {
+      b.building(x, z, w, d, h, doors.split(''), r() < 0.5 ? 'plaster' : 'brick');
+      b.crate(x + w / 2 - 1.3, z - d / 2 - 1.2, 1.1);
+    }
+    for (const [x, z, w, d] of [[-12, -10, 3, 0.9], [12, 10, 3, 0.9], [-12, 10, 0.9, 3], [12, -10, 0.9, 3]]) b.box(x, 0, z, w, 1, d, 'sandbag');
+    // Gas station east of town: canopy over two pumps, the shop behind, a tall sign.
+    for (const [dx, dz] of [[-6, -4], [6, -4], [-6, 4], [6, 4]]) b.box(75 + dx, 0, -18 + dz, 0.4, 4.6, 0.4, 'steel');
+    b.box(75, 4.6, -18, 15, 0.6, 11, 'paint_red');
+    b.box(75, 5.2, -18, 15.2, 0.12, 11.2, 'paint_white', { collide: false });
+    for (const dx of [-3, 3]) { b.box(75 + dx, 0, -18, 2.4, 0.15, 1.2, 'concrete'); b.box(75 + dx, 0.15, -18, 0.8, 1.4, 0.55, 'paint_cream'); }
+    b.building(75, -34, 14, 8, 4, ['n'], 'plaster');
+    b.box(64, 0, -9.5, 0.35, 7, 0.35, 'steel'); b.box(64, 7, -9.5, 3.4, 1.8, 0.3, 'paint_red');
+    // Mesas: red rock in tiers with boulders round the foot. Aircraft fly into these.
+    const mesa = (x, z, w, d, h) => {
+      b.box(x, 0, z, w, h * 0.55, d, 'rock_red');
+      b.box(x + (r() - 0.5) * w * 0.12, h * 0.55, z + (r() - 0.5) * d * 0.12, w * 0.8, h * 0.3, d * 0.82, 'rock_tan');
+      b.box(x + (r() - 0.5) * w * 0.2, h * 0.85, z + (r() - 0.5) * d * 0.2, w * 0.55, h * 0.15, d * 0.6, 'rock_red');
+      for (let i = 0; i < 7; i++) {
+        const a = r() * Math.PI * 2, s = 2 + r() * 3.5;
+        b.box(x + Math.cos(a) * (w / 2 + s * 0.3), 0, z + Math.sin(a) * (d / 2 + s * 0.3), s, s * 0.7, s * 1.2, 'rock_red');
+      }
+    };
+    for (const m of [[-110, 95, 46, 36, 26], [-70, -125, 40, 52, 22], [45, 140, 54, 34, 30], [115, -105, 44, 40, 24], [105, 85, 32, 30, 18],
+      [-118, -50, 26, 36, 18], [10, -190, 60, 30, 34], [-30, 192, 50, 30, 28], [120, 175, 30, 30, 20], [-125, 170, 34, 30, 24], [-140, -180, 36, 30, 22], [150, -185, 34, 28, 26]]) mesa(...m);
+    // Mesas on the horizon, out of reach.
+    for (let i = 0; i < 26; i++) {
+      const a = i / 26 * Math.PI * 2 + r() * 0.2, R = 330 + r() * 130, w = 40 + r() * 70, h = 25 + r() * 55;
+      b.box(Math.cos(a) * R, 0, Math.sin(a) * R, w, h, w * (0.6 + r() * 0.6), r() < 0.5 ? 'rock_red' : 'rock_tan', { collide: false, ray: false });
+    }
+    // Two airbases: concrete apron with the parking spots, hangars, a control tower, fuel tanks, a runway
+    // behind, and a sandbag line along the front with a wide gap where the highway comes in.
+    for (const s of [-1, 1]) {
+      b.decal(s * 193, 0, 66, 132, 'concrete');
+      b.decal(s * 236, 0, 16, 440, 'asphalt');
+      for (let z = -210; z <= 210; z += 14) b.box(s * 236, 0.015, z, 0.4, 0.01, 6, 'paint_white', flat);
+      for (const [x, z] of MAPS.mesa.pads[s > 0 ? 1 : 0]) {
+        for (const dz of [-2.4, 2.4]) b.box(x, 0.016, z + dz, 9, 0.01, 0.18, 'paint_y', flat);
+      }
+      for (const z of [-54, 54]) {
+        b.building(s * 214, z, 20, 16, 8, [s > 0 ? 'w' : 'e'], 'metal', 'metal');
+        b.box(s * 203.6, 0, z, 0.3, 6, 10, 'cont_gray');
+      }
+      b.tower(s * 222, 0, 9, -s);
+      for (const z of [-62, -56]) { b.box(s * 180, 0, z, 4, 3.2, 4, 'paint_white'); b.box(s * 180, 3.2, z, 3, 0.4, 3, 'steel'); }
+      for (const z of [-57, 57]) b.box(s * 150, 0, z, 1, 1.1, 26, 'sandbag');
+      for (const z of [-70, 70]) b.box(s * 156, 0, z, 12, 1.1, 1, 'sandbag');
+      for (const z of [-28, -20, 20, 28]) b.crate(s * 205, z, 1.2, 1 + (z > 0 ? 1 : 0));
+      b.barrel(s * 207, -26); b.barrel(s * 207.8, -25.2); b.barrel(s * 207, 25, 0x7a5a30);
+    }
+    // Power poles along the highway, abandoned cars on the shoulders.
+    for (let x = -140; x <= 140; x += 28) if (Math.abs(x) > 6) b.pole(x, 10, 9);
+    for (const [x, z, along, paint] of [[-95, -8.5, true, 'paint_teal'], [-60, 9, true, 'paint_sky'], [98, 8.5, true, 'paint_cream'], [-8, -95, false, 'paint_red'], [8, 110, false, 'paint_teal']]) b.sedan(x, z, along, paint);
+    b.pickup(120, -9, true, 'paint_red'); b.van(-130, 9, true, 'paint_cream');
+    // Boulders scattered over open desert.
+    for (let i = 0; i < 90; i++) {
+      const x = (r() * 2 - 1) * (H - 12), z = (r() * 2 - 1) * (H - 12), s = 1.4 + r() * 3;
+      if (Math.abs(z) < 16 || Math.abs(x) < 12 || Math.abs(x) > 142 || (Math.abs(x) < 62 && Math.abs(z) < 56)) continue;
+      if (b.colliders.some((c) => x + s > c.min.x && x - s < c.max.x && z + s > c.min.z && z - s < c.max.z)) continue;
+      b.box(x, 0, z, s, s * (0.5 + r() * 0.5), s * (0.8 + r() * 0.6), r() < 0.6 ? 'rock_red' : 'rock_tan');
+    }
+  },
+};
 
 /* ========================== GAME FLOW / UI ========================== */
 
@@ -5352,6 +6537,22 @@ function pickRole(key) {
   refreshRoleViews();
 }
 function refreshRoleViews() {
+  // Vehicle Warfare: the same panels pick your machine, and the soldier-only ones (operator, loadout) go away.
+  const vLobby = ui === 'lobby' && room?.mode === 'veh', vOff = ui === 'offline' && settings.offMode === 'veh', vMatch = isVeh();
+  for (const [cls, on] of [['soLobby', vLobby], ['soOff', vOff], ['soMatch', vMatch]]) for (const el of document.getElementsByClassName(cls)) el.classList.toggle('hidden', on);
+  for (const id of ['roleHead', 'offRoleHead', 'pauseRoleHead']) setText(id, vLobby || vOff || vMatch ? 'VEHICLE' : 'D-DAY ROLE');
+  setText('deathRoleNote', vMatch ? 'Press 1–4 to pick your machine for the next life • SPACE to deploy' : 'Press 7–9 to switch role (you trade places with a bot on your side)');
+  if (vLobby || vOff || vMatch) {
+    const sel = vMatch ? roleOf(myId) : settings.vehKind;
+    $('roleWrap').classList.toggle('hidden', !vLobby);
+    $('offRoleWrap').classList.toggle('hidden', !vOff);
+    $('deathRoleWrap').classList.toggle('hidden', !vMatch);
+    $('pauseRoleWrap').classList.toggle('hidden', !vMatch);
+    if (vLobby) vehCards($('roles'), sel);
+    if (vOff) vehCards($('offRoles'), sel);
+    if (vMatch) { vehCards($('deathRoles'), sel, true); vehCards($('pauseRoles'), sel); }
+    return;
+  }
   const inMatch = isDday(), lobby = ui === 'lobby' && room?.mode === 'dday', off = ui === 'offline' && settings.offMode === 'dday';
   $('roleWrap').classList.toggle('hidden', !lobby);
   $('offRoleWrap').classList.toggle('hidden', !off);
@@ -5412,6 +6613,7 @@ function startLoading(mapId) {
   showScreen('loading');
   mapReady = false; pendingGo = null; match = null; P.alive = false; botDirector = null;
   clearDday();
+  clearAllVeh();
   clearTimeout(respawnTimer);
   showViewmodel();
   for (const rp of remotes.values()) { rp.alive = false; rp.has = false; rp.group.visible = false; }
@@ -5453,8 +6655,8 @@ function applyGo(m) {
   buildObjectives();
   clearDday();
   clearBr();
-  // Online D-Day and battle royale: the host's game runs the bots.
-  botDirector = !offline && (match.mode === 'dday' || match.mode === 'br') && room?.hostId === myId ? new HostBots() : null;
+  // Online D-Day, battle royale and Vehicle Warfare: the host's game runs the bots.
+  botDirector = !offline && (match.mode === 'dday' || match.mode === 'br' || match.mode === 'veh') && room?.hostId === myId ? new HostBots() : null;
   $('killfeed').innerHTML = '';
   showScreen('hud');
   $('pause').classList.remove('hidden');
@@ -5476,6 +6678,11 @@ function applyGo(m) {
     addFeedText(role === 'jet' ? 'Mouse steers • W/S throttle • Click: guns • Right-click/F/Space: bomb'
       : role === 'para' ? 'Red light: READY. Green light: SPACE to jump. Steer the chute with WASD'
       : me.team === 0 ? 'Ride the landing craft in, then storm the beach' : 'Hold the line against the landing');
+  } else if (match.mode === 'veh' && me) {
+    notify(`${teamName(me.team)} — ${VEH_INFO[me.role]?.name || 'PICK A MACHINE'}`, 'VEHICLE WARFARE');
+    addFeedText('Tank and buggy: WASD drive • mouse aims • click fires • tank right-click: coax gun • buggy SPACE: handbrake');
+    addFeedText('Fighter and jet: mouse steers • W/S throttle • click: guns • right-click: bomb (fighter) or locked missile (jet)');
+    addFeedText('Drive over enemies to destroy them • 1–4 picks your next machine');
   } else if (match.mode === 'br' && me) {
     notify('JUMP WHEN YOU WANT — SPACE', 'BATTLE ROYALE');
     addFeedText('M: map • SPACE: jump, then SPACE again for the parachute • stay inside the circle');
@@ -5528,6 +6735,7 @@ function deployNow() {
 }
 
 function onMyDeath(killerId) {
+  clearMyVeh(true);
   exitTank(true);
   if (P.flight && !P.flight.crashed) bigBoom(P.pos, 1.3);
   if (myPlane) { scene.remove(myPlane); myPlane = null; }
@@ -5582,6 +6790,7 @@ function showEnd(players, nukeBy, m = {}) {
   clearObjectives();
   clearDday();
   clearBr();
+  clearAllVeh();
   $('nuke').classList.add('hidden');
   $('nukeReady').classList.add('hidden');
   showViewmodel();
@@ -5650,7 +6859,7 @@ function notify(text, pts) {
 function renderScoreboard() {
   if (!room) return;
   const mode = match?.mode || 'ffa', teams = MODES[mode].teams;
-  const row = (p) => `<tr class="${p.id === myId ? 'me' : ''}"><td>${escapeHtml(p.name)}</td><td>${mode === 'inf' && p.team === 1 ? 'ZOMBIE' : mode === 'dday' ? ROLE_NAMES[p.role] || '' : LOADOUTS[p.loadout]?.name || ''}</td><td>${p.kills}</td><td>${p.deaths}</td><td>${(p.kills / Math.max(1, p.deaths)).toFixed(2)}</td></tr>`;
+  const row = (p) => `<tr class="${p.id === myId ? 'me' : ''}"><td>${escapeHtml(p.name)}</td><td>${mode === 'inf' && p.team === 1 ? 'ZOMBIE' : mode === 'dday' ? ROLE_NAMES[p.role] || '' : mode === 'veh' ? VEH_INFO[p.role]?.name || '' : LOADOUTS[p.loadout]?.name || ''}</td><td>${p.kills}</td><td>${p.deaths}</td><td>${(p.kills / Math.max(1, p.deaths)).toFixed(2)}</td></tr>`;
   const sort = (arr) => arr.sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
   let html = '<tr><th>PLAYER</th><th>LOADOUT</th><th>K</th><th>D</th><th>K/D</th></tr>';
   if (mode === 'br') {
@@ -5705,7 +6914,7 @@ function renderObjBar(now) {
 
 const radarCtx = $('radar').getContext('2d');
 function drawRadar(now) {
-  const g = radarCtx, S = 180, PX = 2.6;
+  const g = radarCtx, S = 180, PX = isVeh() ? (P.flight ? 0.45 : 0.85) : 2.6;
   g.clearRect(0, 0, S, S);
   g.save();
   g.beginPath(); g.arc(S / 2, S / 2, S / 2 - 2, 0, Math.PI * 2); g.clip();
@@ -5728,11 +6937,11 @@ function drawRadar(now) {
   }
   for (const rp of remotes.values()) {
     if (!rp.alive || !rp.has) continue;
-    const ally = !isEnemy(rp.id);
-    if (!ally && now - rp.lastShot > 2500) continue;
+    const ally = !isEnemy(rp.id), near = isVeh() && rp.group.position.distanceTo(P.pos) < 90;
+    if (!ally && !near && now - rp.lastShot > 2500) continue;
     g.fillStyle = ally ? TEAM_COLORS[0] : '#ff3b30';
-    g.globalAlpha = ally ? 1 : 1 - (now - rp.lastShot) / 2500;
-    g.beginPath(); g.arc(rp.group.position.x - P.pos.x, rp.group.position.z - P.pos.z, 1.3, 0, Math.PI * 2); g.fill();
+    g.globalAlpha = ally || near ? 1 : 1 - (now - rp.lastShot) / 2500;
+    g.beginPath(); g.arc(rp.group.position.x - P.pos.x, rp.group.position.z - P.pos.z, isVeh() ? 1.3 / PX * 2.6 : 1.3, 0, Math.PI * 2); g.fill();
   }
   g.restore();
   g.fillStyle = '#f2f2e8';
@@ -5841,6 +7050,13 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyM' && isBr()) { mapAuto = false; setMapOpen(!mapOpen); }
   const ri = ['Digit7', 'Digit8', 'Digit9'].indexOf(e.code);
   if (ri >= 0 && isDday()) pickRole(['inf', 'para', 'jet'][ri]);
+  if (isVeh()) {
+    // 1-4 picks the machine you deploy in next; SPACE deploys when you're down.
+    const vi = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code);
+    if (vi >= 0) pickVeh(VEH_KINDS[vi]);
+    if (e.code === 'Space') { e.preventDefault(); if (!P.alive) deployNow(); }
+    return;
+  }
   if (!P.alive) {
     const idx = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code);
     if (idx >= 0) pickLoadout(Object.keys(LOADOUTS)[idx]);
@@ -5908,16 +7124,16 @@ async function withServer(fn) {
   $('menuErr').textContent = '';
   try { await connect(); fn(); } catch (err) { $('menuErr').textContent = err.message; }
 }
-$('btnCreate').onclick = () => withServer(() => { track('private_match_create'); net.send({ t: 'create', name: playerName(), loadout: P.loadout, char: settings.char, role: settings.ddayRole }); });
+$('btnCreate').onclick = () => withServer(() => { track('private_match_create'); net.send({ t: 'create', name: playerName(), loadout: P.loadout, char: settings.char, role: settings.ddayRole, vrole: settings.vehKind }); });
 $('btnJoin').onclick = () => {
   const code = $('joinCode').value.trim().toUpperCase();
   if (code.length < 4) { $('menuErr').textContent = 'Enter the 6-character match code.'; return; }
-  withServer(() => { track('private_match_join'); net.send({ t: 'join', code, name: playerName(), loadout: P.loadout, char: settings.char, role: settings.ddayRole }); });
+  withServer(() => { track('private_match_join'); net.send({ t: 'join', code, name: playerName(), loadout: P.loadout, char: settings.char, role: settings.ddayRole, vrole: settings.vehKind }); });
 };
 $('joinCode').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btnJoin').click(); });
 $('btnCopy').onclick = async () => {
-  const link = `${location.origin}/?code=${room.code}`;
-  try { await navigator.clipboard.writeText(`Join my FRONTLINE match! Code: ${room.code}  ${link}`); $('btnCopy').textContent = 'COPIED!'; }
+  const link = `${SERVER_ORIGIN}/?code=${room.code}`;
+  try { await navigator.clipboard.writeText(`Join my IRON HAVOC match! Code: ${room.code}  ${link}`); $('btnCopy').textContent = 'COPIED!'; }
   catch { $('btnCopy').textContent = link; }
   setTimeout(() => ($('btnCopy').textContent = 'COPY INVITE'), 1800);
 };
@@ -5968,6 +7184,7 @@ function renderOffline() {
   };
   modeCards($('offModes'), settings.offMode, true, (key) => { settings.offMode = key; saveSettings(); renderOffline(); });
   if (dday) $('offBots').innerHTML = '<span class="muted">50 vs 50 — bots fill every slot</span>';
+  else if (settings.offMode === 'veh') $('offBots').innerHTML = `<span class="muted">${VEH_SIZE / 2} vs ${VEH_SIZE / 2} — bots fill every slot</span>`;
   else if (settings.offMode === 'br') $('offBots').innerHTML = `<span class="muted">${BR.size} players — bots fill every slot</span>`;
   else seg($('offBots'), [1, 3, 5, 7, 9].map((n) => [n, String(n)]), settings.offBots, (v) => (settings.offBots = v));
   seg($('offDiff'), Object.entries(BOT_DIFF).map(([k, d]) => [k, d.label]), settings.offDiff, (v) => (settings.offDiff = v));
@@ -5982,7 +7199,7 @@ $('btnOffStart').onclick = () => {
   for (const id of [...remotes.keys()]) removeRemote(id);
   room = null;
   const mode = MODES[settings.offMode] ? settings.offMode : 'ffa';
-  offline = new LocalMatch({ map: MODES[mode].map || settings.offMap, mode, bots: mode === 'dday' ? 0 : mode === 'br' ? BR.size - 1 : settings.offBots, role: settings.ddayRole, diff: settings.offDiff, name: playerName(), loadout: P.loadout, char: settings.char });
+  offline = new LocalMatch({ map: MODES[mode].map || settings.offMap, mode, bots: mode === 'dday' ? 0 : mode === 'br' ? BR.size - 1 : mode === 'veh' ? VEH_SIZE - 1 : settings.offBots, role: mode === 'veh' ? settings.vehKind : settings.ddayRole, diff: settings.offDiff, name: playerName(), loadout: P.loadout, char: settings.char });
   offline.begin();
 };
 
@@ -6006,8 +7223,11 @@ function frame(now) {
   last = now;
   if (ui === 'hud' && match) {
     const canMove = serverNow() >= match.startAt && pointerLocked && !nukeState?.boomed;
-    if (P.alive && curW() && P.tank) {
-      updateTank(dt, now, canMove);
+    if (P.alive && curW() && P.car) {
+      updateCar(dt, now, canMove);
+      sendState(false);
+    } else if (P.alive && curW() && P.tank) {
+      if (P.tank.own) updateVehTank(dt, now, canMove); else updateTank(dt, now, canMove);
       sendState(false);
     } else if (P.alive && curW() && P.flight) {
       updateFlight(dt, now, canMove);
@@ -6047,6 +7267,7 @@ function frame(now) {
   updateRemotes(dt, now);
   updateObjectives(now);
   updateGrenades(dt);
+  updateVeh(dt, now);
   updateParticles(dt);
   updateTracers(dt);
   sky.position.copy(camera.position);

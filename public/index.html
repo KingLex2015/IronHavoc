@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>FRONTLINE</title>
+  <title>IRON HAVOC</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
@@ -77,6 +77,7 @@
     <div id="bigmap" class="hidden"><div class="bmtitle">KESTREL ISLAND <span>M — close map</span></div><canvas id="bigmapC" width="760" height="760"></canvas></div>
     <div id="reloadmsg" class="hidden"></div>
     <div id="flighthud" class="hidden"></div>
+    <div id="lockbox" class="hidden"></div>
     <div id="jumplight" class="hidden"><div class="lamp"></div><div id="jlText"></div><div id="jlSub"></div></div>
 
     <div id="health">
@@ -95,10 +96,10 @@
       <div class="big">ELIMINATED</div>
       <div id="deathBy"></div>
       <div id="respawnIn"></div>
-      <div class="muted">Press 1–4 to change loadout for your next life • SPACE to deploy</div>
-      <div id="deathLoadouts" class="cards mini"></div>
+      <div class="muted soMatch">Press 1–4 to change loadout for your next life • SPACE to deploy</div>
+      <div id="deathLoadouts" class="cards mini soMatch"></div>
       <div id="deathRoleWrap" class="hidden">
-        <div class="muted">Press 7–9 to switch role (you trade places with a bot on your side)</div>
+        <div id="deathRoleNote" class="muted">Press 7–9 to switch role (you trade places with a bot on your side)</div>
         <div id="deathRoles" class="cards mini"></div>
       </div>
     </div>
@@ -112,12 +113,12 @@
       <div class="panel">
         <div id="pauseTitle" class="logo small">PAUSED</div>
         <button id="btnResume" class="btn primary">RESUME</button>
-        <h3>LOADOUT</h3>
-        <div id="pauseLoadouts" class="cards mini"></div>
-        <div id="pauseLoNote" class="muted"></div>
-        <div id="pauseRoleWrap" class="hidden"><h3>D-DAY ROLE <span class="muted">(next spawn)</span></h3><div id="pauseRoles" class="cards mini"></div></div>
-        <h3>OPERATOR</h3>
-        <div id="pauseChars" class="cards chars mini"></div>
+        <h3 class="soMatch">LOADOUT</h3>
+        <div id="pauseLoadouts" class="cards mini soMatch"></div>
+        <div id="pauseLoNote" class="muted soMatch"></div>
+        <div id="pauseRoleWrap" class="hidden"><h3><span id="pauseRoleHead">D-DAY ROLE</span> <span class="muted">(next spawn)</span></h3><div id="pauseRoles" class="cards mini"></div></div>
+        <h3 class="soMatch">OPERATOR</h3>
+        <div id="pauseChars" class="cards chars mini soMatch"></div>
         <h3>SETTINGS</h3>
         <label class="slider">Sensitivity <input id="sens" type="range" min="0.2" max="3" step="0.05"><span id="sensVal"></span></label>
         <label class="slider">Field of view <input id="fov" type="range" min="65" max="105" step="1"><span id="fovVal"></span></label>
@@ -131,8 +132,8 @@
   <!-- ================= MAIN MENU ================= -->
   <div id="menu" class="screen">
     <div class="panel">
-      <h1 class="logo">FRONTLINE</h1>
-      <div class="sub">PRIVATE MATCH • DEATHMATCH • DOMINATION • HARDPOINT • INFECTED</div>
+      <h1 class="logo">IRON HAVOC</h1>
+      <div class="sub">VEHICLE WARFARE • BATTLE ROYALE • D-DAY • DEATHMATCH • DOMINATION • HARDPOINT • INFECTED</div>
       <label>CALLSIGN</label>
       <input id="name" maxlength="16" placeholder="Enter your name" autocomplete="off">
       <button id="btnCreate" class="btn primary">CREATE PRIVATE MATCH</button>
@@ -170,11 +171,11 @@
         <div id="modes" class="cards"></div>
         <h3>MAP <span id="mapHint" class="muted"></span></h3>
         <div id="maps" class="cards"></div>
-        <div id="roleWrap" class="hidden"><h3>D-DAY ROLE</h3><div id="roles" class="cards"></div></div>
-        <h3>OPERATOR</h3>
-        <div id="chars" class="cards chars"></div>
-        <h3>LOADOUT</h3>
-        <div id="loadouts" class="cards"></div>
+        <div id="roleWrap" class="hidden"><h3 id="roleHead">D-DAY ROLE</h3><div id="roles" class="cards"></div></div>
+        <h3 class="soLobby">OPERATOR</h3>
+        <div id="chars" class="cards chars soLobby"></div>
+        <h3 class="soLobby">LOADOUT</h3>
+        <div id="loadouts" class="cards soLobby"></div>
         <button id="btnStart" class="btn primary big">START MATCH</button>
         <div id="waitHost" class="muted">Waiting for the host to start the match…</div>
       </div>
@@ -195,11 +196,11 @@
           <div><h3>BOTS</h3><div id="offBots" class="seg"></div></div>
           <div><h3>DIFFICULTY</h3><div id="offDiff" class="seg"></div></div>
         </div>
-        <div id="offRoleWrap" class="hidden"><h3>D-DAY ROLE</h3><div id="offRoles" class="cards"></div></div>
-        <h3>OPERATOR</h3>
-        <div id="offChars" class="cards chars"></div>
-        <h3>LOADOUT</h3>
-        <div id="offLoadouts" class="cards"></div>
+        <div id="offRoleWrap" class="hidden"><h3 id="offRoleHead">D-DAY ROLE</h3><div id="offRoles" class="cards"></div></div>
+        <h3 class="soOff">OPERATOR</h3>
+        <div id="offChars" class="cards chars soOff"></div>
+        <h3 class="soOff">LOADOUT</h3>
+        <div id="offLoadouts" class="cards soOff"></div>
         <div class="row end">
           <button id="btnOffBack" class="btn ghost">BACK</button>
           <button id="btnOffStart" class="btn primary big">START MATCH</button>

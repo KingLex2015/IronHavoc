@@ -215,7 +215,7 @@ tr.me td { color: var(--accent); background: rgba(240,166,58,0.08); }
 @media (max-width: 700px) { .cards.chars { grid-template-columns: repeat(2, 1fr); } }
 
 /* ---------- D-Day ---------- */
-#flighthud { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); padding: 6px 16px; background: rgba(0,0,0,0.5); font-size: 18px; font-weight: 700; letter-spacing: 2px; color: var(--text); white-space: nowrap; }
+#flighthud { position: absolute; left: 50%; bottom: 58px; transform: translateX(-50%); padding: 6px 16px; background: rgba(0,0,0,0.5); font-size: 18px; font-weight: 700; letter-spacing: 2px; color: var(--text); white-space: nowrap; }
 /* The jump light by a troop carrier's door: red READY, then green JUMP. */
 #jumplight { position: absolute; left: 50%; top: 16%; transform: translateX(-50%); text-align: center; font-weight: 700; letter-spacing: 3px; text-shadow: 0 2px 8px #000; white-space: nowrap; }
 #jumplight .lamp { width: 26px; height: 26px; margin: 0 auto 8px; border-radius: 50%; background: #333; border: 3px solid #111; }
@@ -236,3 +236,9 @@ tr.me td { color: var(--accent); background: rgba(240,166,58,0.08); }
 #obj .objmsg.big { font-size: 26px; letter-spacing: 5px; color: #ffd84a; }
 #obj .objmsg.warn { color: #ffb347; }
 #obj .objmsg.gas { color: #ff7a2a; animation: blink 0.8s steps(2) infinite; }
+
+/* Vehicle Warfare: missile lock box and the machine cards */
+#lockbox { position: absolute; width: 56px; height: 56px; margin: -28px 0 0 -28px; border: 2px solid #ff4a3d; box-shadow: 0 0 10px rgba(255,74,61,0.55); pointer-events: none; }
+#lockbox::after { content: 'LOCK'; position: absolute; top: -20px; left: 0; right: 0; text-align: center; font-size: 13px; font-weight: 700; letter-spacing: 3px; color: #ff4a3d; }
+.card.veh img { width: 100%; aspect-ratio: 280 / 150; object-fit: contain; background: radial-gradient(ellipse at 50% 70%, rgba(255,255,255,0.08), rgba(0,0,0,0.2)); }
+.cards.mini .card.veh img { display: none; }
