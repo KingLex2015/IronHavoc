@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: frontline
+    name: ironhavoc
     runtime: docker
     plan: free
     healthCheckPath: /

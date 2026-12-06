@@ -1,5 +1,5 @@
 #!/bin/bash
-# Starts the FRONTLINE server and a public Cloudflare link, keeps the Mac awake
+# Starts the IRON HAVOC server and a public Cloudflare link, keeps the Mac awake
 # while the link is up, and prints the link to share. Safe to run again: it
 # restarts anything already running.
 cd "$(dirname "$0")"
@@ -26,7 +26,7 @@ disown
 LINK=$(grep -oE "https://[a-z0-9-]+\.trycloudflare\.com" logs/tunnel.log | head -1)
 if [ -n "$LINK" ]; then
   echo ""
-  echo "  FRONTLINE is live. Share this link:"
+  echo "  IRON HAVOC is live. Share this link:"
   echo "  $LINK"
   echo ""
 else

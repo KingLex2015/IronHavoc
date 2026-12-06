@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FRONTLINE multiplayer server.
+"""IRON HAVOC multiplayer server.
 
 Serves the game from ./public and runs private matches over WebSockets on the
 same port. Standard library only — run with:  python3 server.py
@@ -20,20 +20,25 @@ PORT = int(os.environ.get("PORT", "3000"))
 PUBLIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "public")
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-MAPS = ["harbor", "dust", "foundry", "sundown", "normandy", "warfare", "island"]
+MAPS = ["harbor", "dust", "foundry", "sundown", "normandy", "warfare", "island", "mesa"]
 # Modes that are locked to their own map.
-OWN_MAP = {"dday": "normandy", "war": "warfare", "br": "island"}
+OWN_MAP = {"dday": "normandy", "war": "warfare", "br": "island", "veh": "mesa"}
 WAR_PLAYERS = 45
 LOADOUTS = ["assault", "smg", "gunner", "marksman", "breacher"]
-MODES = ["ffa", "dom", "hp", "inf", "dday", "war", "br"]
+MODES = ["ffa", "dom", "hp", "inf", "dday", "war", "br", "veh"]
 CHARS = ["bulwark", "viper", "wraith", "hawk"]
-TEAM_MODES = ("dom", "hp", "inf", "dday", "br")
+TEAM_MODES = ("dom", "hp", "inf", "dday", "br", "veh")
 MAX_PLAYERS = 12
-SCORE_LIMIT = {"ffa": 30, "dom": 200, "hp": 150, "inf": 0, "dday": 500, "war": 0, "br": 0}
+SCORE_LIMIT = {"ffa": 30, "dom": 200, "hp": 150, "inf": 0, "dday": 500, "war": 0, "br": 0, "veh": 50}
 # D-Day: 100 soldiers, 50 a side. Per side: landing infantry, paratroopers, fighter pilots.
 DDAY_ROLES = ({"inf": 20, "para": 15, "jet": 15}, {"inf": 20, "para": 15, "jet": 15})
 DDAY_TIME_MS = 15 * 60 * 1000
-ROLE_CHOICES = ("random", "inf", "para", "jet")
+ROLE_CHOICES = ("random", "inf", "para", "jet", "tank", "car", "plane")
+# Vehicle Warfare: everyone fights in a machine they pick on each deploy; bots bring each team up to VEH_TEAM.
+VEH_ROLES = ("tank", "car", "plane", "jet")
+VEH_MIX = ("tank", "car", "plane", "tank", "jet", "car", "plane", "tank")  # per side of eight, as in game.js
+VEH_TEAM = 8
+VEH_REGEN_DELAY_MS = 6000
 BOT_NAMES = ["Miller", "Baker", "Carter", "Hayes", "Ward", "Brooks", "Reed", "Price", "Kelly", "Foster",
              "Wagner", "Becker", "Hoffmann", "Krause", "Vogel", "Lang", "Brandt", "Keller", "Roth", "Frank"]
 NUKE_KILLS = 20
@@ -59,6 +64,7 @@ MAP_ZONES = {
                 "hp": [(0, -7.5), (0, -26.5), (22, -4.5), (0, 17.5), (-22, -4.5)]},
     "warfare": {"dom": [], "hp": []},
     "island": {"dom": [], "hp": []},
+    "mesa": {"dom": [], "hp": []},
     "normandy": {"dom": [(-25, -120), (-25, 100), (25, 10), (110, 110), (150, -90)],
                  "hp": [(-25, -120), (-25, 100), (25, 10), (110, 110), (150, -90)]},
 }
@@ -264,6 +270,7 @@ class Player:
         self.team = -1
         self.role = ""
         self.pref_role = "random"
+        self.veh_pref = "tank"
         self.bot = False
         self.reset()
 
@@ -439,6 +446,8 @@ def begin_match(room):
         fill_br(room)
     if room.mode == "dday":
         fill_dday(room)
+    elif room.mode == "veh":
+        fill_veh(room)
     elif room.mode == "war":
         fill_war(room)
     broadcast(room, go_msg(room))
@@ -463,6 +472,30 @@ def fill_dday(room):
                 b.char, b.loadout = random.choice(CHARS), random.choice(LOADOUTS)
                 b.loaded = b.alive = True
                 room.players[b.id] = b
+
+
+def fill_veh(room):
+    """Everyone drives or flies the machine they picked; bots bring each team up to VEH_TEAM.
+    Each side fields the same mix (VEH_MIX): people's picks come out of it first, bots get the rest."""
+    for p in room.players.values():
+        p.role = p.veh_pref if p.veh_pref in VEH_ROLES else random.choice(VEH_ROLES)
+    for team in (0, 1):
+        people = [x for x in room.players.values() if x.team == team]
+        pool = list(VEH_MIX)
+        for x in people:
+            if x.role in pool:
+                pool.remove(x.role)
+            elif pool:
+                pool.pop()
+        random.shuffle(pool)
+        for i in range(max(0, VEH_TEAM - len(people))):
+            b = Player(BotConn())
+            b.bot, b.team, b.room = True, team, room
+            b.role = pool[i] if i < len(pool) else random.choice(VEH_ROLES)
+            b.name = random.choice(BR_NAMES)
+            b.char, b.loadout = random.choice(CHARS), random.choice(LOADOUTS)
+            b.loaded = b.alive = True
+            room.players[b.id] = b
 
 
 def fill_war(room):
@@ -537,7 +570,7 @@ def winning_team(room):
     if room.mode == "br":
         left = {p.team for p in room.players.values() if not p.out}
         return next(iter(left)) if len(left) == 1 else -1
-    if dom_like(room.mode) or room.mode == "hp":
+    if dom_like(room.mode) or room.mode in ("hp", "veh"):
         a, b = room.scores
         return -1 if int(a) == int(b) else (0 if a > b else 1)
     return -1
@@ -591,6 +624,15 @@ def on_loaded(room, p):
                 broadcast(room, {"t": "left", "id": same[0].id, "name": same[0].name}, p.id)
         elif room.mode == "inf":
             p.team = 1
+        elif room.mode == "veh":
+            # Take a bot's place on the smaller side, in the machine you picked.
+            sizes = [sum(1 for x in humans(room) if x.team == t and x is not p) for t in (0, 1)]
+            p.team = 0 if sizes[0] <= sizes[1] else 1
+            p.role = p.veh_pref if p.veh_pref in VEH_ROLES else random.choice(VEH_ROLES)
+            bots = [x for x in room.players.values() if x.bot and x.team == p.team]
+            if bots:
+                room.players.pop(bots[0].id)
+                broadcast(room, {"t": "left", "id": bots[0].id, "name": bots[0].name}, p.id)
         elif room.mode == "br":
             p.team = 0
             p.air = True
@@ -633,7 +675,13 @@ def on_hit(room, p, m):
         mark_out(room, t)
         broadcast(room, {"t": "kill", "killer": p.id, "victim": t.id, "head": bool(m.get("head")),
                          "w": str(m.get("w", ""))[:12], "kk": p.kills, "vd": t.deaths, "vt": t.team, "out": t.out})
-        if room.mode == "ffa" and p.kills >= SCORE_LIMIT["ffa"]:
+        if room.mode == "veh" and p.team in (0, 1):
+            # Team deathmatch in machines: every kill scores for the killer's side.
+            room.scores[p.team] += 1
+            broadcast(room, dict(room.obj(), t="obj"))
+            if room.scores[p.team] >= SCORE_LIMIT["veh"]:
+                end_match(room)
+        elif room.mode == "ffa" and p.kills >= SCORE_LIMIT["ffa"]:
             end_match(room)
         elif room.mode == "inf" and not any(x.team == 0 for x in room.players.values()):
             end_match(room)
@@ -657,6 +705,8 @@ def handle(p, m):
             p.char = m["char"]
         if m.get("role") in ROLE_CHOICES:
             p.pref_role = m["role"]
+        if m.get("vrole") in VEH_ROLES:
+            p.veh_pref = m["vrole"]
         room = Room(make_code(), p)
         rooms[room.code] = room
         return join_room(p, room)
@@ -675,6 +725,8 @@ def handle(p, m):
             p.char = m["char"]
         if m.get("role") in ROLE_CHOICES:
             p.pref_role = m["role"]
+        if m.get("vrole") in VEH_ROLES:
+            p.veh_pref = m["vrole"]
         return join_room(p, room)
 
     room = p.room
@@ -726,15 +778,15 @@ def handle(p, m):
     elif t == "hit":
         on_hit(room, p, m)
     elif t == "throw":
-        if room.state == "playing" and p.alive and m.get("k") in ("frag", "smoke", "bomb"):
-            broadcast(room, {"t": "throw", "id": p.id, "k": m["k"], "p": m.get("p"), "v": m.get("v")}, p.id)
+        if room.state == "playing" and p.alive and m.get("k") in ("frag", "smoke", "bomb", "missile"):
+            broadcast(room, {"t": "throw", "id": p.id, "k": m["k"], "p": m.get("p"), "v": m.get("v"), "tg": m.get("tg")}, p.id)
     elif t == "nuke":
         if room.state == "playing" and room.mode not in ("inf", "war", "br") and not room.nuke_at and p.kills >= NUKE_KILLS:
             room.nuke_at = now_ms() + NUKE_DELAY_MS
             room.nuke_by = p.id
             broadcast(room, {"t": "nuke", "by": p.id, "at": room.nuke_at})
     elif t == "setRole":
-        set_role(room, p, m.get("role"))
+        set_role(room, p, m.get("role"), bool(m.get("veh")))
     elif t == "crash":
         if room.state == "playing" and p.alive:
             kill_self(room, p, "crash")
@@ -755,12 +807,26 @@ def can_respawn(room, p):
     return not p.out and not br_past_cutoff(room) and now_ms() - p.died_at >= BR_RESPAWN_MS - 400
 
 
-def set_role(room, p, role):
+def set_role(room, p, role, veh=False):
     """Before a match this is a preference. In D-Day it trades roles with a bot on your
-    team, so each side keeps its 50/25/25 split; the new role starts on your next spawn."""
-    if role not in ROLE_CHOICES:
+    team, so each side keeps its 50/25/25 split; the new role starts on your next spawn.
+    Vehicle Warfare picks (veh=True) are kept apart from the D-Day role ("jet" is in both)."""
+    if veh:
+        if role not in VEH_ROLES:
+            return
+        p.veh_pref = role
+    elif role in ROLE_CHOICES:
+        p.pref_role = role
+    else:
         return
-    p.pref_role = role
+    if room.mode == "veh":
+        if not veh:
+            return
+        # Any machine, any time: it is what you deploy in next.
+        if room.state == "playing" and role in VEH_ROLES and role != p.role:
+            p.role = role
+            broadcast(room, {"t": "role", "id": p.id, "role": role})
+        return
     if room.state != "playing" or room.mode != "dday" or role == "random" or role == p.role:
         return
     bots = [x for x in room.players.values() if x.bot and x.team == p.team and x.role == role]
@@ -773,7 +839,7 @@ def set_role(room, p, role):
 
 
 def handle_bots(room, p, t, m):
-    """The host's game runs the D-Day bots and reports what they do."""
+    """The host's game runs the bots (D-Day, battle royale, Vehicle Warfare) and reports what they do."""
     if p.id != room.host_id or room.state != "playing":
         return
     if t == "bstate":
@@ -796,8 +862,8 @@ def handle_bots(room, p, t, m):
         return
     if t == "bshot" and b.alive:
         broadcast(room, {"t": "shot", "id": b.id, "f": m.get("f"), "e": m.get("e"), "w": m.get("w")}, p.id)
-    elif t == "bthrow" and b.alive and m.get("k") in ("frag", "bomb"):
-        broadcast(room, {"t": "throw", "id": b.id, "k": m["k"], "p": m.get("p"), "v": m.get("v")}, p.id)
+    elif t == "bthrow" and b.alive and m.get("k") in ("frag", "bomb", "missile"):
+        broadcast(room, {"t": "throw", "id": b.id, "k": m["k"], "p": m.get("p"), "v": m.get("v"), "tg": m.get("tg")}, p.id)
     elif t == "bhit":
         on_hit(room, b, m)
     elif t == "bcrash" and b.alive:
@@ -828,9 +894,11 @@ async def tick():
                 update_br(room, n)
                 if room.state != "playing":
                     continue
+            veh = room.mode == "veh"
             for p in room.players.values():
-                if p.alive and p.hp < 100 and n - p.last_hit > REGEN_DELAY_MS:
-                    p.hp = min(100, p.hp + 12)
+                # Machines patch themselves up more slowly than people heal.
+                if p.alive and p.hp < 100 and n - p.last_hit > (VEH_REGEN_DELAY_MS if veh else REGEN_DELAY_MS):
+                    p.hp = min(100, p.hp + (3 if veh else 12))
                     send(p, {"t": "hp", "hp": round(p.hp)})
 
 
@@ -994,7 +1062,7 @@ def lan_ip():
 async def main():
     server = await asyncio.start_server(on_client, "0.0.0.0", PORT)
     asyncio.ensure_future(tick())
-    print("\n  FRONTLINE server running")
+    print("\n  IRON HAVOC server running")
     print(f"  You:              http://localhost:{PORT}")
     print(f"  Friends (same Wi-Fi): http://{lan_ip()}:{PORT}\n", flush=True)
     async with server:
