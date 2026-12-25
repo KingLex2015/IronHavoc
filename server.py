@@ -20,9 +20,23 @@ PORT = int(os.environ.get("PORT", "3000"))
 PUBLIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "public")
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-MAPS = ["harbor", "dust", "foundry", "sundown", "normandy", "warfare", "island", "mesa"]
+MAPS = ["harbor", "dust", "foundry", "sundown", "normandy", "warfare", "island", "mesa",
+        "palmera", "neon", "solana"]
 # Modes that are locked to their own map.
 OWN_MAP = {"dday": "normandy", "war": "warfare", "br": "island", "veh": "mesa"}
+# Battle royale can be played on any of these; OWN_MAP names its default.
+BR_MAPS = ("island", "palmera", "neon", "solana")
+
+
+def map_allowed(mode, name):
+    """Whether this mode can be played on this map."""
+    if mode == "br":
+        return name in BR_MAPS
+    if mode in OWN_MAP:
+        return name == OWN_MAP[mode]
+    return name in MAPS and name not in BR_MAPS and name not in OWN_MAP.values()
+
+
 WAR_PLAYERS = 45
 LOADOUTS = ["assault", "smg", "gunner", "marksman", "breacher"]
 MODES = ["ffa", "dom", "hp", "inf", "dday", "war", "br", "veh"]
@@ -65,6 +79,9 @@ MAP_ZONES = {
     "warfare": {"dom": [], "hp": []},
     "island": {"dom": [], "hp": []},
     "mesa": {"dom": [], "hp": []},
+    "palmera": {"dom": [], "hp": []},
+    "neon": {"dom": [], "hp": []},
+    "solana": {"dom": [], "hp": []},
     "normandy": {"dom": [(-25, -120), (-25, 100), (25, 10), (110, 110), (150, -90)],
                  "hp": [(-25, -120), (-25, 100), (25, 10), (110, 110), (150, -90)]},
 }
@@ -736,18 +753,16 @@ def handle(p, m):
         leave_room(p)
     elif t == "setMap":
         if p.id == room.host_id and room.state == "lobby" and m.get("map") in MAPS \
-                and OWN_MAP.get(room.mode, m["map"]) == m["map"] and (room.mode in OWN_MAP or m["map"] not in OWN_MAP.values()):
+                and map_allowed(room.mode, m["map"]):
             room.map = m["map"]
             room.reset_objectives()
             broadcast(room, lobby_state(room))
     elif t == "setMode":
         if p.id == room.host_id and room.state == "lobby" and m.get("mode") in MODES:
             room.mode = m["mode"]
-            # D-Day has its own map; leaving D-Day goes back to a normal one.
-            if room.mode in OWN_MAP:
-                room.map = OWN_MAP[room.mode]
-            elif room.map in OWN_MAP.values():
-                room.map = "harbor"
+            # Some modes have maps of their own; leaving them goes back to a normal one.
+            if not map_allowed(room.mode, room.map):
+                room.map = OWN_MAP.get(room.mode, "harbor")
             room.reset_objectives()
             broadcast(room, lobby_state(room))
     elif t == "setChar":

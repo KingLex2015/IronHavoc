@@ -1,7 +1,7 @@
 # IRON HAVOC
 
-A multiplayer browser FPS: private matches with a join code, soldiers with 4 loadouts on foot, and a
-Vehicle Warfare mode with tanks, buggies, fighters and jets.
+A multiplayer browser FPS: private matches with a join code, soldiers with 4 loadouts on foot, a
+Battle Royale on four islands with drivable cars, and a Vehicle Warfare mode with tanks, buggies, fighters and jets.
 
 ## Run it
 
@@ -67,12 +67,23 @@ host's game runs the bots.
 
 D-Day tanks run people over too: anyone on foot your tank drives into is killed.
 
-**Battle Royale** (its own map, Kestrel Island): everyone starts in a plane with their loadout and operator.
-Press **SPACE** to jump, **SPACE** again to open the parachute (it opens by itself low down), **M** for the map.
+**Battle Royale** (resurgence, on four islands the host can pick from): everyone starts in a plane with their loadout
+and operator. Press **SPACE** to jump, **SPACE** again to open the parachute (it opens by itself low down), **M** for the map.
 Everyone you play with is one squad and can't hurt each other; nobody can shoot or be shot in the plane or in
 the air. Bots fill the lobby to 24, each its own squad. A gas circle closes in over about five minutes: until the
 redeploy cutoff a death drops you back in from the sky, after it deaths are final and the last squad standing wins.
 Online, the host's game runs the bots.
+
+| Island | What it is |
+|---|---|
+| Palmera Beach | Beach town at sunset: art deco hotels, a promenade, a pier, a marina and a small downtown |
+| Neon Heights | Rain-soaked city at midnight: towers up to 12 floors, a night market, a rooftop bridge between two offices |
+| Porto Solana | Sunny harbour town: old streets, a bell tower, a lighthouse, a container port and a winery |
+| Kestrel Island | The snowbound original, with 12 locations |
+
+On the three new islands you can walk into every building and take the stairs to the roof; bots do it too.
+**Cars** are parked on all four: walk up and press **E** to get in or out, **W/S** drive, **A/D** steer, **Space** handbrake,
+**H** horn. Running people over kills them, and bullets that hit a car can still hurt the driver.
 
 ## Host it 24/7 (works with this Mac off)
 
