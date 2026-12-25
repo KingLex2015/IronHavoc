@@ -4,6 +4,10 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createPost, skyMaterial, bakeSkyEnv, normalFromTex, addReverb, wetGround, wetTime, wetAmt, createRain } from './fx.js';
+import { installKit } from './kit.js';
+import palmera from './maps/palmera.js';
+import neon from './maps/neon.js';
+import solana from './maps/solana.js';
 
 const $ = (id) => document.getElementById(id);
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -38,7 +42,7 @@ const MODES = {
   dom: { name: 'DOMINATION', desc: 'Two teams fight over flags A, B and C. Each flag you hold scores. First to 200.', teams: true },
   hp:  { name: 'HARDPOINT',  desc: 'Stand in the hill to score. It moves every minute. First to 150.', teams: true },
   dday: { name: 'D-DAY', desc: '50 vs 50 on Normandy. Pick your role: storm the beach by boat, drop in by parachute, or fly a fighter and bomb. Hold flags A to E. First to 500.', teams: true, map: 'normandy' },
-  br: { name: 'BATTLE ROYALE', desc: 'Jump from the plane onto Kestrel Island with your loadout. Everyone you play with is in your squad. Bots fill the lobby to 24. The gas closes in: redeploy until the final circles, then the last squad standing wins.', teams: true, map: 'island' },
+  br: { name: 'BATTLE ROYALE', desc: 'Resurgence on four islands: jump from the plane with your loadout, climb the buildings, take a car. Everyone you play with is in your squad. Bots fill the lobby to 24. The gas closes in: redeploy until the final circles, then the last squad standing wins.', teams: true, map: 'island' },
   inf: { name: 'INFECTED',   desc: 'One slow zombie with a knife. Survivors are fast. Everyone it kills turns. Survive 5 minutes.', teams: true },
   veh: { name: 'VEHICLE WARFARE', desc: '8 vs 8 on Red Mesa with nobody on foot. Drive a battle tank or attack buggy, fly a prop fighter or strike jet. Run enemies over, shell them, dogfight. Every kill scores: first to 50.', teams: true, map: 'mesa' },
 };
@@ -85,7 +89,7 @@ vmScene.add(vmRoot);
 
 const sun = new THREE.DirectionalLight(0xffffff, 3);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+{ const s = renderer.capabilities.maxTextureSize >= 8192 ? 4096 : 2048; sun.shadow.mapSize.set(s, s); }
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.03;
 scene.add(sun, sun.target);
@@ -348,7 +352,7 @@ const MATDEFS = {
   glass:     { color: 0x1d2a33, rough: 0.05, metal: 0.8, surf: 'metal' },
   rubber:    { color: 0x1a1a1a, rough: 0.9, surf: 'dust' },
   rock:      { color: 0xb08a63, rough: 1, surf: 'sand' },
-  snow:      { tex: TEX.snow, ts: 9, rough: 0.85, surf: 'sand' },
+  snow:      { tex: TEX.snow, color: 0xd3d9e2, ts: 9, rough: 0.85, surf: 'sand' },
   rock_grey: { color: 0x6e7379, rough: 1, surf: 'dust' },
   bark:      { color: 0x4a3828, rough: 1, surf: 'wood' },
   pine:      { color: 0x26402e, rough: 1, surf: 'wood' },
@@ -359,6 +363,11 @@ const MATS = {};
 function mat(key) {
   if (MATS[key]) return MATS[key];
   const d = MATDEFS[key];
+  if (d.make) {
+    const k = d.make();
+    Object.assign(k.userData, { rough: k.roughness, ts: d.ts || 1, surf: d.surf || 'dust' });
+    return (MATS[key] = k);
+  }
   const m = new THREE.MeshStandardMaterial({
     map: d.tex ? d.tex() : null, color: d.color ?? 0xffffff, roughness: d.rough ?? 0.9, metalness: d.metal ?? 0,
     emissive: d.emissive ?? 0x000000, emissiveIntensity: d.ei ?? 1,
@@ -404,6 +413,7 @@ class Builder {
     mesh.castShadow = o.shadow !== false;
     mesh.receiveShadow = true;
     mesh.userData.surf = material.userData.surf;
+    if (this.lod) { mesh.userData.lod = this.lod; if (this.lod === 1) mesh.castShadow = false; }
     this.group.add(mesh);
     if (o.ray !== false) this.meshes.push(mesh);
     if (o.collide !== false) this.colliders.push(new THREE.Box3(new V3(x - w / 2, y, z - d / 2), new V3(x + w / 2, y + h, z + d / 2)));
@@ -465,6 +475,7 @@ class Builder {
     const mesh = new THREE.Mesh(geo, typeof m === 'string' ? mat(m) : m);
     mesh.position.set(x, y, z); mesh.rotation.set(rx, ry, rz);
     mesh.castShadow = mesh.receiveShadow = true;
+    if (this.lod) { mesh.userData.lod = this.lod; mesh.castShadow = this.lod !== 1; }
     this.group.add(mesh); return mesh;
   }
   // A straight wall along X or Z with door/window holes: openings are { c, w, y0, y1 }.
@@ -576,26 +587,6 @@ class Builder {
     const mesh = this.deco(geo, vcMat, x, 0, z, turns * Math.PI / 2);
     mesh.userData.surf = 'metal'; this.meshes.push(mesh); this.colliders.push(box);
   }
-  pickup(x, z, alongX, paint) {
-    const L = 5.2, W = 2.0, ax = (a) => (alongX ? [x + a, z] : [x, z + a]);
-    const B = (a, y, l, h, w, m, o) => { const [px, pz] = ax(a); return alongX ? this.box(px, y, pz, l, h, w, m, o) : this.box(px, y, pz, w, h, l, m, o); };
-    B(0, 0.45, L, 0.55, W, paint);                     // chassis
-    B(0.55, 1.0, 1.7, 0.85, W - 0.1, paint);           // cab
-    B(0.55, 1.3, 1.72, 0.45, W - 0.05, 'glass', { collide: false });
-    B(-1.35, 1.0, 2.2, 0.5, W, paint);                 // bed sides
-    B(2.1, 1.0, 1.0, 0.3, W - 0.1, paint);             // hood
-    B(2.62, 0.55, 0.06, 0.35, W, 'chrome', { collide: false });
-    this.wheels(x, z, alongX, 1.7, W / 2 - 0.05);
-  }
-  van(x, z, alongX, paint) {
-    const L = 5.6, W = 2.2, ax = (a) => (alongX ? [x + a, z] : [x, z + a]);
-    const B = (a, y, l, h, w, m, o) => { const [px, pz] = ax(a); return alongX ? this.box(px, y, pz, l, h, w, m, o) : this.box(px, y, pz, w, h, l, m, o); };
-    B(-0.3, 0.4, L - 0.6, 2.3, W, paint);
-    B(2.45, 0.4, 0.9, 1.3, W, paint);
-    B(2.0, 1.75, 0.06, 0.6, W - 0.2, 'glass', { collide: false });
-    B(-0.3, 1.45, L - 0.62, 0.35, W + 0.02, 'paint_red', { collide: false });
-    this.wheels(x, z, alongX, 1.9, W / 2 - 0.05);
-  }
   trailer(x, z, alongX) {
     const L = 6, W = 2.3;
     this.box(x, 0.45, z, alongX ? L : W, 2.1, alongX ? W : L, 'paint_cream');
@@ -603,12 +594,6 @@ class Builder {
     const [wx, wz] = alongX ? [x, z + W / 2 + 0.01] : [x + W / 2 + 0.01, z];
     for (const o of [-1.5, 0.3, 1.8]) this.box(alongX ? wx + o : wx, 1.35, alongX ? wz : wz + o, alongX ? 0.9 : 0.04, 0.55, alongX ? 0.04 : 0.9, 'glass', { collide: false });
     this.wheels(x, z, alongX, 0.5, W / 2 - 0.05, 0.36);
-  }
-  sedan(x, z, alongX, paint) {
-    const L = 4.6, W = 1.9;
-    this.box(x, 0.35, z, alongX ? L : W, 0.65, alongX ? W : L, paint);
-    this.box(alongX ? x - 0.2 : x, 1.0, alongX ? z : z - 0.2, alongX ? 2.2 : W - 0.2, 0.55, alongX ? W - 0.2 : 2.2, 'glass');
-    this.wheels(x, z, alongX, 1.45, W / 2 - 0.05, 0.33);
   }
   pole(x, z, h = 8) {
     this.box(x, 0, z, 0.25, h, 0.25, 'wood');
@@ -658,24 +643,6 @@ class Builder {
     const len = Math.ceil(h / 0.3) * 0.42;
     this.flight(x + s * (1.65 + len), z, -s, 1.1, h, m);
   }
-  // Snow-laden pines, merged into a few meshes because there are hundreds. trees: [x, z, scale].
-  pines(trees, r) {
-    const trunk = [], needles = [], snow = [];
-    const m4 = new THREE.Matrix4();
-    for (const [x, z, s] of trees) {
-      m4.makeRotationY(r() * 6.28).setPosition(x, 0, z);
-      trunk.push(new THREE.CylinderGeometry(0.16 * s, 0.26 * s, 2.2 * s, 7).translate(0, 1.1 * s, 0).applyMatrix4(m4));
-      for (const [rad, h, y] of [[1.9, 2.6, 2.2], [1.5, 2.3, 3.5], [1.05, 2.0, 4.7], [0.6, 1.5, 5.8]]) {
-        needles.push(new THREE.ConeGeometry(rad * s, h * s, 8).translate(0, y * s, 0).applyMatrix4(m4));
-        snow.push(new THREE.ConeGeometry(rad * s * 0.78, h * s * 0.42, 8).translate(0, (y + h * 0.32) * s, 0).applyMatrix4(m4));
-      }
-      this.colliders.push(new THREE.Box3(new V3(x - 0.35 * s, 0, z - 0.35 * s), new V3(x + 0.35 * s, 3 * s, z + 0.35 * s)));
-    }
-    if (!trees.length) return;
-    this.deco(mergeGeometries(trunk), 'bark', 0, 0, 0);
-    this.deco(mergeGeometries(needles), 'pine', 0, 0, 0);
-    this.deco(mergeGeometries(snow), 'snowcap', 0, 0, 0);
-  }
   lamp(x, z, h = 6) {
     this.box(x, 0, z, 0.18, h, 0.18, 'metal');
     this.box(x, h, z, 0.5, 0.18, 0.9, 'metal', { collide: false });
@@ -685,7 +652,7 @@ class Builder {
   // On dark, rainy maps the lamps really light the ground around them.
   glow(x, y, z) {
     if (!this.lit) return;
-    const l = new THREE.PointLight(0xffc27a, 110, 26, 1.7);
+    const l = new THREE.PointLight(0xffc88a, 62, 26, 1.7);
     l.position.set(x, y, z);
     this.group.add(l);
   }
@@ -913,6 +880,7 @@ const MAPS = {
       cloud: 0.75, rays: 0.25, motes: [0xffffff, 0.75, 2.4, 1.2] },
     build(b) {
       const H = 145, r = mulberry32(2207);
+      b.drivable = true;
       // Snow over the whole island, the sea beyond it, a sandy seabed under the water.
       b.box(0, -1, 0, 2 * H + 10, 1, 2 * H + 10, 'snow', { collide: false, shadow: false });
       b.box(0, -4, 0, 1400, 1, 1400, 'sand', { collide: false, shadow: false, ray: false });
@@ -1252,9 +1220,13 @@ const MAPS = {
   },
 };
 
-let mapGroup = null, colliders = [], mapMeshes = [], tanks = [], spawns = [], navPts = [], currentMap = null, mapHalf = 44, radarImg = null;
+// The resurgence maps, built from the city kit.
+installKit(Builder, MATDEFS, Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+for (const [id, make] of Object.entries({ palmera, neon, solana })) MAPS[id] = make({ THREE, mulberry32 });
+
+let mapGroup = null, colliders = [], mapMeshes = [], tanks = [], spawns = [], navPts = [], autos = [], climbs = [], mapCoast = null, currentMap = null, mapHalf = 44, radarImg = null;
 const sunOffset = new V3(), _sunLook = new V3();
-let shadowFollow = false;
+let shadowFollow = false, shadowTick = false;
 
 // Colliders bucketed into a 12 m grid, so collision and sight checks only look at nearby walls.
 const GRID = 12;
@@ -1288,10 +1260,12 @@ function collidersIn(x0, z0, x1, z1) {
   for (const v of vehicles) if (v.box !== colIgnore && v.box.max.x > Math.min(x0, x1) && v.box.min.x < Math.max(x0, x1) && v.box.max.z > Math.min(z0, z1) && v.box.min.z < Math.max(z0, z1)) out.push(v.box);
   return out;
 }
+// Metres past the shoreline (negative on land); maps without a drawn coast are all land.
+const offCoast = (x, z) => (mapCoast ? Math.hypot(x, z) - mapCoast((Math.atan2(z, x) + Math.PI * 2) % (Math.PI * 2)) : -99);
 const collidersNear = (x, z, r) => collidersIn(x - r, z - r, x + r, z + r);
 
 function clearArea(x, z, r) {
-  for (const b of collidersNear(x, z, r)) if (x + r > b.min.x && x - r < b.max.x && z + r > b.min.z && z - r < b.max.z && b.min.y < 2 && b.max.y > 0.05) return false;
+  for (const b of collidersNear(x, z, r)) if (x + r > b.min.x && x - r < b.max.x && z + r > b.min.z && z - r < b.max.z && b.min.y < 2 && b.max.y > 0.2) return false;
   return true;
 }
 function computeSpawns(half) {
@@ -1299,7 +1273,7 @@ function computeSpawns(half) {
   const want = half > 200 ? 1800 : half > 80 ? 900 : 250;
   for (let i = 0; i < want * 6 && pts.length < want; i++) {
     const x = (r() * 2 - 1) * (half - 3), z = (r() * 2 - 1) * (half - 3);
-    if (clearArea(x, z, 1.2)) pts.push(new V3(x, 0, z));
+    if (offCoast(x, z) < -3 && clearArea(x, z, 1.2)) pts.push(new V3(x, 0, z));
   }
   if (!pts.length) pts.push(new V3(0, 0, 0));
   navPts = pts;
@@ -1316,9 +1290,9 @@ function buildRadarImage(half) {
   const c = document.createElement('canvas'), S = half > 100 ? 1024 : 512, k = S / (2 * half);
   c.width = c.height = S;
   const g = c.getContext('2d');
-  g.fillStyle = 'rgba(30,42,34,0.9)'; g.fillRect(0, 0, S, S);
+  g.fillStyle = 'rgba(30,42,34,0.9)'; if (!mapCoast) g.fillRect(0, 0, S, S);
   for (const b of colliders) {
-    if (b.max.y < 0.6) continue;
+    if (b.max.y < 0.6 || (mapCoast && b.min.y > 0.5)) continue;
     g.fillStyle = b.max.y > 2.2 ? 'rgba(170,190,170,0.9)' : 'rgba(110,130,110,0.8)';
     g.fillRect((b.min.x + half) * k, (b.min.z + half) * k, (b.max.x - b.min.x) * k, (b.max.z - b.min.z) * k);
   }
@@ -1329,43 +1303,57 @@ function buildRadarImage(half) {
 // island draws in a few hundred calls instead of well over a thousand. Bullets still hit
 // them (with the right surface) and tiles off screen are still skipped.
 function mergeStatic(b) {
-  const TILE = 60, shared = new Set(Object.values(MATS)), ray = new Set(b.meshes), buckets = new Map();
+  const TILE = b.coast ? 90 : 60, shared = new Set(Object.values(MATS)), ray = new Set(b.meshes), buckets = new Map();
   b.group.updateMatrixWorld(true);
   for (const m of [...b.group.children]) {
     const g = m.geometry;
     if (!m.isMesh || m.isSkinnedMesh || !shared.has(m.material) || !g?.index || Object.keys(g.attributes).length !== 3 || !g.attributes.uv) continue;
-    const key = `${m.material.uuid}|${m.castShadow}|${ray.has(m)}|${Math.floor(m.position.x / TILE)}|${Math.floor(m.position.z / TILE)}`;
+    const key = `${m.material.uuid}|${m.castShadow}|${ray.has(m)}|${m.userData.lod || 0}|${Math.floor(m.position.x / TILE)}|${Math.floor(m.position.z / TILE)}`;
     if (!buckets.has(key)) buckets.set(key, []);
     buckets.get(key).push(m);
   }
   const gone = new Set();
   for (const list of buckets.values()) {
-    if (list.length < 2) continue;
+    if (list.length < 2) { if (list[0].userData.lod) lodMeshes.push(list[0]); continue; }
     const mesh = new THREE.Mesh(mergeGeometries(list.map((m) => m.geometry.clone().applyMatrix4(m.matrixWorld))), list[0].material);
     mesh.castShadow = list[0].castShadow; mesh.receiveShadow = true;
     mesh.userData.surf = list[0].userData.surf ?? list[0].material.userData.surf;
+    if (list[0].userData.lod) { mesh.userData.lod = list[0].userData.lod; lodMeshes.push(mesh); }
     for (const m of list) { b.group.remove(m); m.geometry.dispose(); gone.add(m); }
     b.group.add(mesh);
     if (ray.has(list[0])) b.meshes.push(mesh);
   }
   b.meshes = b.meshes.filter((m) => !gone.has(m));
 }
+// Small things (1: rooms and furniture, 2: railings and window bars) are only drawn when you're near enough to see them.
+const lodMeshes = [], LOD_FAR = [0, 42, 105];
+function updateLod() {
+  const zoom = 75 / Math.max(20, camera.fov);
+  // 3 is the reverse: lit panes that stand in for the rooms while those are too far away to draw.
+  for (const m of lodMeshes) {
+    const l = m.userData.lod, d = m.userData.mid.distanceTo(camera.position) - m.geometry.boundingSphere.radius;
+    m.visible = l === 3 ? d >= LOD_FAR[1] * zoom : d < LOD_FAR[l] * zoom;
+  }
+}
 function loadMap(id) {
   if (mapGroup) {
     scene.remove(mapGroup);
-    mapGroup.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
+    mapGroup.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material?.userData?.own) { o.material.map?.dispose(); o.material.dispose(); } });
   }
   const def = MAPS[id];
   mapGroup = new THREE.Group();
   scene.add(mapGroup);
   const b = new Builder(mapGroup);
   b.lit = !!def.env.lit;
+  lodMeshes.length = 0;
   def.build(b);
   if (def.merge) mergeStatic(b);
+  for (const m of lodMeshes) { m.geometry.computeBoundingSphere(); m.userData.mid = m.geometry.boundingSphere.center.clone().add(m.position); }
   colliders = b.colliders;
   buildColliderGrid();
   mapMeshes = b.meshes;
   tanks = b.tanks || [];
+  autos = b.autos || []; climbs = b.climbs || []; mapCoast = b.coast || null;
   for (const rp of remotes.values()) rp.tank = null;
   mapHalf = def.half;
   const e = def.env;
@@ -1377,7 +1365,7 @@ function loadMap(id) {
   // cast shadows too), which keeps shadows as sharp as on the small maps.
   shadowFollow = def.half > 100;
   sunOffset.set(...e.sun[2]).multiplyScalar(shadowFollow ? 2 : 1);
-  const sc = sun.shadow.camera, ext = shadowFollow ? 150 : def.half + 8;
+  const sc = sun.shadow.camera, ext = shadowFollow ? 115 : def.half + 8;
   sc.left = -ext; sc.right = ext; sc.top = ext; sc.bottom = -ext; sc.near = 1; sc.far = shadowFollow ? 520 : 250;
   sc.updateProjectionMatrix();
   // The baked sky now lights the scene too, so the plain fill light is turned down a little.
@@ -1395,6 +1383,9 @@ function loadMap(id) {
   fxState.rays = e.rays ?? 0;
   const slick = e.slick ?? (raining ? 0.5 : 1);
   for (const m of Object.values(MATS)) { m.roughness = m.userData.rough * slick; if (m.userData.wet) m.envMapIntensity = e.wet ? 2.2 : 1; }
+  // At night the lights are on indoors.
+  for (const m of Object.values(MATS)) if (m.userData.inside) m.emissiveIntensity = m.userData.inside * (e.indoor ?? 1);
+  gasWall.material.uniforms.uDim.value = e.lit && def.coastal ? 0.3 : 1;
   syncRainSound();
   scene.environment = vmScene.environment = skyEnv.texture;
   renderer.toneMappingExposure = e.exposure;
@@ -1405,6 +1396,7 @@ function loadMap(id) {
   clearGrenades();
   clearObjectives();
   clearAllVeh();
+  resetAutos();
 }
 
 /* ============================== AUDIO ============================== */
@@ -2054,7 +2046,8 @@ const charGltf = {};
 function onModelsChanged() {
   if (!soldierGltf) return;
   for (const k of Object.keys(previewCache)) delete previewCache[k];
-  for (const rp of remotes.values()) if (rp.char) setBody(rp, rp.char);
+  // Rebuilt bodies need their team colours and name tag again.
+  for (const rp of remotes.values()) if (rp.char) { setBody(rp, rp.char); applyLook(rp); }
   refreshLoadoutViews();
 }
 const gltfLoader = new GLTFLoader();
@@ -2385,6 +2378,7 @@ function updateRemotes(dt, now) {
         rp.tag.visible = rp.group.position.distanceTo(camera.position) < 140;
         continue;
       }
+      if (rp.form === FORM.car) { followAuto(rp, dt); continue; }
       const dist = rp.group.position.distanceTo(camera.position);
       rp.group.visible = dist < (rp.form === FORM.plane ? 480 : 200);
       if (rp.form === FORM.plane) {
@@ -2422,6 +2416,7 @@ function aliveHitboxes() {
     if (!rp.alive || !rp.has || !rp.group.visible || !isEnemy(rp.id)) continue;
     if (isVeh()) { if (rp.vm?.hit) arr.push(rp.vm.hit); continue; }
     if (rp.form === FORM.tank) continue;
+    if (rp.auto) { arr.push(rp.auto.hit); continue; }
     if (rp.form === FORM.plane && rp.plane) arr.push(rp.plane.userData.hit); else arr.push(...rp.hitboxes);
   }
   return arr;
@@ -3095,6 +3090,7 @@ function setForm(rp, form) {
   if (rp.form === form) return;
   rp.form = form;
   if (form !== FORM.tank && rp.tank) releaseTank(rp, false);
+  if (form !== FORM.car && rp.auto) releaseAuto(rp, false);
   const team = teamOf(rp.id) === 1 ? 1 : 0;
   if (form === FORM.plane && !rp.plane) {
     rp.plane = makePlane(team);
@@ -3103,7 +3099,7 @@ function setForm(rp, form) {
   }
   if (form === FORM.chute && !rp.chute) { rp.chute = makeChute(team); rp.group.add(rp.chute); }
   if (form === FORM.boat && !rp.boat) { rp.boat = makeBoat(); rp.boat.position.y = -0.35; rp.group.add(rp.boat); }
-  if (rp.hips) rp.hips.visible = rp.torso.visible = form !== FORM.plane && form !== FORM.tank;
+  if (rp.hips) rp.hips.visible = rp.torso.visible = form !== FORM.plane && form !== FORM.tank && form !== FORM.car;
   if (rp.plane) rp.plane.visible = form === FORM.plane;
   if (rp.chute) rp.chute.visible = form === FORM.chute;
   if (rp.boat) { rp.boat.visible = form === FORM.boat; rp.boat.userData.ramp.rotation.x = 0; }
@@ -3551,8 +3547,17 @@ function brDropPoint(c, mates = []) {
 
 // ---- What everyone sees: the plane, the gas wall, your own canopy ----
 let brPlaneMesh = null, myCanopy = null, brCutoffShown = false, mapOpen = false, mapAuto = true;
-const gasWall = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 128, 1, true),
-  new THREE.MeshBasicMaterial({ color: 0xff7a2a, transparent: true, opacity: 0.2, side: THREE.DoubleSide, depthWrite: false, fog: false }));
+// A bank of rolling orange smoke, thick at the ground and thinning out upward.
+const gasWall = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 160, 1, true).translate(0, 0.5, 0), new THREE.ShaderMaterial({
+  transparent: true, side: THREE.DoubleSide, depthWrite: false, toneMapped: false, uniforms: { uT: wetTime, uDim: { value: 1 } },
+  vertexShader: 'varying vec3 vW; varying float vH; varying float vD; void main(){ vH = position.y; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vec4 v = viewMatrix * w; vD = length(v.xyz); gl_Position = projectionMatrix * v; }',
+  fragmentShader: `uniform float uT, uDim; varying vec3 vW; varying float vH, vD;
+float h(vec3 p){ p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yzx + 33.33); return fract((p.x + p.y) * p.z); }
+float n(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(h(i), h(i + vec3(1,0,0)), f.x), mix(h(i + vec3(0,1,0)), h(i + vec3(1,1,0)), f.x), f.y), mix(mix(h(i + vec3(0,0,1)), h(i + vec3(1,0,1)), f.x), mix(h(i + vec3(0,1,1)), h(i + vec3(1,1,1)), f.x), f.y), f.z); }
+void main(){ vec3 p = vW * 0.07 + vec3(0.0, -uT * 0.25, uT * 0.08); float s = n(p) * 0.55 + n(p * 2.3) * 0.3 + n(p * 5.1) * 0.15;
+  float a = pow(clamp(1.0 - vH, 0.0, 1.0), 1.8) * smoothstep(0.2, 0.75, s + 0.35 * (1.0 - vH)) * 0.62 * smoothstep(0.5, 8.0, vD);
+  gl_FragColor = vec4(mix(vec3(0.9, 0.24, 0.05), vec3(1.6, 0.75, 0.25), s) * uDim, a); }` }));
 gasWall.visible = false;
 gasWall.renderOrder = 3;
 scene.add(gasWall);
@@ -3647,8 +3652,8 @@ function updateBr(dt, now) {
   // The gas wall: a ring of orange haze at the circle's edge.
   const c = circleAt(plan.kf, tau);
   gasWall.visible = c.r < mapHalf * 1.6;
-  gasWall.scale.set(Math.max(c.r, 0.5), 260, Math.max(c.r, 0.5));
-  gasWall.position.set(c.x, 100, c.z);
+  gasWall.scale.set(Math.max(c.r, 0.5), 55, Math.max(c.r, 0.5));
+  gasWall.position.set(c.x, -1, c.z);
   const out = P.alive && !P.brPlane && Math.hypot(P.pos.x - c.x, P.pos.z - c.z) > c.r;
   $('gasfx').classList.toggle('hidden', !out);
   // Your own canopy overhead while it's open.
@@ -3670,6 +3675,7 @@ function updateBr(dt, now) {
 // ---- The map screen (M): the island, its places, the circles, the plane's line, your squad ----
 function setMapOpen(v) {
   mapOpen = v;
+  if (v) document.querySelector('#bigmap .bmtitle').firstChild.textContent = MAPS[currentMap].name + ' ';
   $('bigmap').classList.toggle('hidden', !v);
 }
 const bigCtx = $('bigmapC').getContext('2d');
@@ -3678,7 +3684,9 @@ function drawBigMap(tau) {
   const X = (x) => (x + view) * k, Z = (z) => (z + view) * k;
   g.clearRect(0, 0, S, S);
   g.fillStyle = '#1f3442'; g.fillRect(0, 0, S, S);
-  g.fillStyle = '#d8dee4'; g.fillRect(X(-half), Z(-half), 2 * half * k, 2 * half * k);
+  g.fillStyle = def.ground || '#d8dee4';
+  if (mapCoast) { g.beginPath(); for (let i = 0; i < 128; i++) { const a = i / 128 * Math.PI * 2, rr = mapCoast(a); g.lineTo(X(Math.cos(a) * rr), Z(Math.sin(a) * rr)); } g.fill(); }
+  else g.fillRect(X(-half), Z(-half), 2 * half * k, 2 * half * k);
   if (radarImg) { g.globalAlpha = 0.85; g.drawImage(radarImg, X(-half), Z(-half), 2 * half * k, 2 * half * k); g.globalAlpha = 1; }
   const plan = match.br;
   // Gas outside the circle, the circle itself, and the next one dashed.
@@ -3704,6 +3712,9 @@ function drawBigMap(tau) {
     g.fillStyle = 'rgba(12,16,20,0.78)'; g.fillRect(X(poi.x) - tw / 2, Z(poi.z) - 11, tw, 20);
     g.fillStyle = '#f2f2e8'; g.fillText(poi.name, X(poi.x), Z(poi.z) + 4);
   }
+  // Cars nobody is driving.
+  g.fillStyle = '#ffb14a';
+  for (const c of autos) if (c.driver === null && !c.wrecked) g.fillRect(X(c.group.position.x) - 3, Z(c.group.position.z) - 3, 6, 6);
   // Squadmates and you.
   for (const rp of remotes.values()) {
     if (!rp.alive || !rp.has || isEnemy(rp.id)) continue;
@@ -4050,10 +4061,11 @@ function fire(now) {
       let dmg = d.dmg * (h.distance > d.range ? 0.72 : 1);
       if (ud.part === 'head') dmg *= d.head; else if (ud.part === 'leg') dmg *= 0.85;
       if (ud.plane) dmg *= PLANE.hitMul;
+      if (ud.veh === 'auto') dmg *= AUTO_HIT;
       net.send({ t: 'hit', target: ud.pid, dmg: Math.round(dmg), head: ud.part === 'head', w: w.id });
       showHitmarker(false);
       if (ud.part === 'head') sfx.head(); else sfx.hit();
-      emit(h.point, back, ud.plane ? 'metal' : 'blood', 10);
+      emit(h.point, back, ud.plane || ud.veh ? 'metal' : 'blood', 10);
     } else {
       const n = h.face ? h.face.normal.clone() : back;
       addDecal(h.point, n);
@@ -4323,6 +4335,7 @@ function onMsg(m) {
         if (rp?.vm) { bigBoom(rp.vm.air ? rp.group.position : rp.vm.group.position, rp.vm.air ? 1.3 : 1.2); dropVeh(rp, true); rp.group.visible = false; }
         if (rp?.form === FORM.plane && rp.group.visible) bigBoom(rp.group.position, 1.3);
         if (rp?.tank) { bigBoom(rp.group.position, 1.2); releaseTank(rp, true); }
+        if (rp?.auto) { bigBoom(rp.group.position, 1.1); releaseAuto(rp, true); rp.group.visible = false; }
         if (rp) setRemoteAlive(rp, false);
       }
       if (m.killer === myId && m.victim !== myId) { showHitmarker(true); sfx.kill(); notify(`${m.head ? 'HEADSHOT  ' : ''}ELIMINATED ${pName(m.victim)}`, m.head ? '+150' : '+100'); }
@@ -4428,7 +4441,7 @@ const randInt = ([a, b]) => a + Math.floor(Math.random() * (b - a + 1));
 function segmentClear(a, b) {
   const d = [b.x - a.x, b.y - a.y, b.z - a.z], o = [a.x, a.y, a.z];
   outer: for (const c of collidersIn(a.x, a.z, b.x, b.z)) {
-    if (c.max.y < 0.3) continue;
+    if (c.max.y < 0.3 || c.driven) continue; // a car someone is driving doesn't hide its driver
     const mn = [c.min.x, c.min.y, c.min.z], mx = [c.max.x, c.max.y, c.max.z];
     let t0 = 0, t1 = 1;
     for (let i = 0; i < 3; i++) {
@@ -4634,8 +4647,44 @@ class LocalMatch {
       b.pos.copy(b.brLand).add(new V3(rand(-30, 30), BR.redeployY, rand(-30, 30)));
     }
     b.brLand.x = clamp(b.brLand.x, -mapHalf + 4, mapHalf - 4); b.brLand.z = clamp(b.brLand.z, -mapHalf + 4, mapHalf - 4);
+    // Open ground, not a roof they'd have to find a way down from, and not the sea.
+    for (let i = 0, p = b.brLand; i < 24 && (groundBelow(p.x, 90, p.z) > 0.3 || offCoast(p.x, p.z) > -4); i++) { p.x = (p.x + rand(-9, 9)) * 0.98; p.z = (p.z + rand(-9, 9)) * 0.98; }
+    b.route = b.roof = null;
     b.vel.set(0, 0, 0); b.grounded = false; b.yaw = 0;
     b.ai = this.freshAI(b.pos);
+  }
+  // Up the stairs of a nearby building to its roof, a while up there, and back down. Returns where to walk next.
+  climb(b, dt, now) {
+    if (b.route) {
+      const r = b.route, p = r.pts[r.i];
+      if (Math.hypot(p.x - b.pos.x, p.z - b.pos.z) < 0.5 && Math.abs(p.y - b.pos.y) < 1.3) { r.i++; r.t = 0; }
+      if (r.i >= r.pts.length) { b.route = null; b.roof = r.up ? { c: r.c, until: now + rand(9000, 26000) } : null; return null; }
+      if ((r.t += dt) > 7) { b.route = null; b.roof = null; return null; }
+      return r.pts[r.i];
+    }
+    if (b.roof && now < b.roof.until && b.pos.y > b.roof.c.h - 1) {
+      // Pace along the edge, looking for people below.
+      const [x0, z0, x1, z1] = b.roof.c.box, ai = b.ai;
+      if (!b.roof.p || Math.hypot(b.roof.p.x - b.pos.x, b.roof.p.z - b.pos.z) < 1 || (b.roof.t += dt) > 5) { b.roof.p = new V3(rand((x0 + x1) / 2, x1 - 1.2), b.roof.c.h, rand((z0 + z1) / 2, z1 - 1.2)); b.roof.t = 0; }
+      ai.wp = null; return b.roof.p;
+    }
+    b.roof = null;
+    if (!b.grounded) return null;
+    if (b.pos.y > 1.2) {
+      // Upstairs with no plan: take the stairs down from wherever is closest.
+      const c = climbs.find(({ box: [x0, z0, x1, z1] }) => b.pos.x > x0 && b.pos.x < x1 && b.pos.z > z0 && b.pos.z < z1);
+      if (!c) return null;
+      let best = 0, bd = Infinity;
+      c.pts.forEach((p, i) => { const d = Math.hypot(p.x - b.pos.x, p.z - b.pos.z) + Math.abs(p.y - b.pos.y) * 6; if (d < bd) { bd = d; best = i; } });
+      b.route = { c, up: false, pts: c.pts.slice(0, best + 1).reverse(), i: 0, t: 0 };
+      return b.route.pts[0];
+    }
+    if (Math.random() > dt * 0.05) return null;
+    const near = climbs.filter((c) => Math.hypot(c.pts[0].x - b.pos.x, c.pts[0].z - b.pos.z) < 26 && segmentClear(new V3(b.pos.x, 0.6, b.pos.z), new V3(c.pts[0].x, 0.6, c.pts[0].z)));
+    const c = near[Math.floor(Math.random() * near.length)];
+    if (!c) return null;
+    b.route = { c, up: true, pts: c.pts, i: 0, t: 0 };
+    return c.pts[0];
   }
   // Riding the plane, skydiving toward the landing spot, then the canopy. No shooting up here.
   updateBrBotAir(b, dt, now) {
@@ -4700,6 +4749,7 @@ class LocalMatch {
     if (this.teams && att.team === t.team) return;
     if (this.mode === 'br' && (AIR_FORMS.has(att.form) || AIR_FORMS.has(t.form))) return;
     if (t.form === FORM.tank && this.mode !== 'veh') dmg *= w === 'bomb' || w === 'frag' ? TANK.blastMul : TANK.hitMul;
+    if (t.form === FORM.car && this.mode === 'br' && !att.isMe && w !== 'frag') dmg *= AUTO_HIT;
     t.hp -= clamp(Number(dmg) || 0, 0, 250);
     t.lastHit = now;
     if (t.ai) { t.ai.alertId = att.id; t.ai.alertUntil = now + 3000; }
@@ -5011,7 +5061,7 @@ class LocalMatch {
         const base = goal ? Math.atan2(goal.z - b.pos.z, goal.x - b.pos.x) : Math.random() * Math.PI * 2;
         const a = base + (goal ? rand(-1.2, 1.2) : 0), rr = rand(6, 24);
         p = new V3(b.pos.x + Math.cos(a) * rr, 0, b.pos.z + Math.sin(a) * rr);
-        if (Math.abs(p.x) > mapHalf - 2 || Math.abs(p.z) > mapHalf - 2 || !clearArea(p.x, p.z, 0.6)) continue;
+        if (Math.abs(p.x) > mapHalf - 2 || Math.abs(p.z) > mapHalf - 2 || offCoast(p.x, p.z) > 0 || !clearArea(p.x, p.z, 0.6)) continue;
       }
       const dist = p.distanceTo(b.pos);
       if (dist < 4 || dist > 32) continue;
@@ -5140,9 +5190,10 @@ class LocalMatch {
       ai.wp = null;
     } else {
       const obj = T ? null : this.objective(b);
-      const goal = T ? ai.lastSeenPos : obj?.pos || null;
+      const goal = T ? ai.lastSeenPos : obj?.pos || null, climb = climbs.length ? this.climb(b, dt, now) : null;
       ai.repath -= dt;
-      if (!ai.wp || b.pos.distanceTo(ai.wp) < 1.5 || (obj?.chase && ai.repath <= 0)) { ai.wp = this.pickWaypoint(b, goal, obj?.r || 0); ai.repath = 1; }
+      if (climb) ai.wp = climb;
+      else if (!ai.wp || b.pos.distanceTo(ai.wp) < 1.5 || (obj?.chase && ai.repath <= 0)) { ai.wp = this.pickWaypoint(b, goal, obj?.r || 0); ai.repath = 1; }
       const dx = ai.wp.x - b.pos.x, dz = ai.wp.z - b.pos.z, dl = Math.hypot(dx, dz);
       if (dl > 0.3) { wx = dx / dl; wz = dz / dl; }
       const inZone = obj && obj.r > 0 && Math.hypot(obj.pos.x - b.pos.x, obj.pos.z - b.pos.z) < obj.r;
@@ -5151,7 +5202,7 @@ class LocalMatch {
     ai.stuckT += dt;
     if (ai.stuckT > 1.2) {
       if (b.pos.distanceTo(ai.lastPos) < 0.8 && (wx || wz) && !(T && ai.visible)) {
-        ai.wp = this.pickWaypoint(b, null);
+        if (!b.route) ai.wp = this.pickWaypoint(b, null);
         if (b.grounded && b.form !== FORM.chute) b.vel.y = 7;
       }
       ai.stuckT = 0; ai.lastPos.copy(b.pos);
@@ -5288,6 +5339,7 @@ class HostBots extends LocalMatch {
     if (!att.isBot || !att.alive || !t.alive || att.team === t.team) return;
     if (t.ai) { t.ai.alertId = att.id; t.ai.alertUntil = serverNow() + 3000; }
     if (t.form === FORM.tank && this.mode !== 'veh') dmg *= w === 'bomb' || w === 'frag' ? TANK.blastMul : TANK.hitMul;
+    if (t.form === FORM.car && this.mode === 'br' && w !== 'frag') dmg *= AUTO_HIT;
     net.send({ t: 'bhit', id: att.id, target: t.id, dmg: Math.round(clamp(dmg, 0, 250)), head: !!head, w });
   }
   killSelf(t) {
@@ -5352,6 +5404,177 @@ class HostBots extends LocalMatch {
   onSpawned(id) { const b = this.bots.find((x) => x.id === id); if (b && !b.alive) { b.alive = true; b.hp = 100; if (this.mode === 'br') this.spawnBrBot(b, false); else if (this.mode === 'veh') this.spawnVehBot(b); else this.spawnDdayBot(b); } }
   onRole(id, role) { const b = this.bots.find((x) => x.id === id); if (b) b.role = role; }
   onDamage(m) { const b = this.bots.find((x) => x.id === m.target); if (b?.ai) { b.ai.alertId = m.from; b.ai.alertUntil = serverNow() + 3000; } }
+}
+
+/* ============================ DRIVABLE CARS ============================ */
+
+// Cars parked around the resurgence maps. Anyone on foot can take one with E; it drives like the buggy but each
+// model has its own pace and grip. Drivers are shielded a little by the bodywork, running someone down hurts by
+// how fast you're going, and a driver killed at the wheel leaves a burnt-out shell. Every client keeps its own
+// copies: a player whose form is "car" is given the free car nearest to them, as tanks already work in D-Day.
+const AUTO_HIT = 0.55; // how much of a bullet's damage reaches the driver
+let engine = null;
+function resetAutos() {
+  for (const c of autos) {
+    if (c.wrecked) for (const [m, was] of c.wrecked) m.material = was;
+    const [x, z, yaw] = c.home;
+    Object.assign(c, { wrecked: null, driver: null, yaw, tyaw: yaw, speed: 0, vy: 0, steer: 0, pitch: 0 });
+    c.vel.set(0, 0, 0); c.hitAt.clear(); c.box.driven = false;
+    c.group.position.set(x, 0, z); c.group.visible = true;
+    c.hit ||= vehHitBox(c.group, c.dims);
+    c.hit.userData = {};
+    poseAuto(c); vehBox(c);
+    if (!vehicles.includes(c)) vehicles.push(c);
+  }
+}
+function poseAuto(c) {
+  c.group.rotation.y = c.yaw;
+  for (const w of c.wheels) { w.w.rotation.x = -c.spin; w.pivot.rotation.y = w.front ? c.steer : 0; }
+}
+function takeAuto(c, id) { c.driver = id; c.box.driven = true; c.hit.userData = { pid: id, part: 'body', veh: 'auto' }; }
+function parkAuto(c, wreck) {
+  c.driver = null; c.speed = 0; c.vel.set(0, 0, 0); c.box.driven = false; c.hit.userData = {};
+  c.group.position.y = groundBelow(c.group.position.x, c.group.position.y + 0.3, c.group.position.z);
+  if (wreck) {
+    c.wrecked = [];
+    c.group.traverse((o) => { if (o.isMesh && o !== c.hit) { c.wrecked.push([o, o.material]); o.material = wreckMat; } });
+  }
+  vehBox(c);
+}
+function releaseAuto(rp, wreck) { const c = rp.auto; rp.auto = null; if (c && c.driver === rp.id) parkAuto(c, wreck); }
+// Another player's car follows them.
+function followAuto(rp, dt) {
+  const p = rp.group.position, dist = p.distanceTo(camera.position);
+  if (!rp.auto) {
+    let best = null, bd = Infinity;
+    for (const c of autos) { const d = c.group.position.distanceToSquared(p); if (c.driver === null && !c.wrecked && d < bd) { best = c; bd = d; } }
+    if (!best) return;
+    rp.auto = best; takeAuto(best, rp.id);
+  }
+  const c = rp.auto, turn = Math.atan2(Math.sin(rp.yaw - c.yaw), Math.cos(rp.yaw - c.yaw)) / Math.max(dt, 1e-3);
+  c.group.position.copy(p); c.yaw = c.tyaw = rp.yaw; c.speed = rp.speed || 0;
+  c.steer = damp(c.steer, clamp(turn * 0.3, -0.5, 0.5), 8, dt); c.spin += c.speed * dt / c.r;
+  poseAuto(c); vehBox(c);
+  rp.group.visible = true; rp.tag.visible = dist < 90;
+}
+function autoNear() {
+  if (P.car || P.tank || P.form !== FORM.ground || !P.grounded) return null;
+  let best = null, bd = Infinity;
+  for (const c of autos) {
+    if (c.driver !== null || c.wrecked || Math.abs(c.group.position.y - P.pos.y) > 1.6) continue;
+    const l = toLocal(c.group.position, c.yaw, P.pos.x, P.pos.z), d = Math.hypot(Math.max(0, Math.abs(l.r) - c.dims[0] / 2), Math.max(0, Math.abs(l.f) - c.dims[2] / 2));
+    if (d < 1.7 && d < bd) { best = c; bd = d; }
+  }
+  return best;
+}
+function enterAuto(c) {
+  takeAuto(c, myId);
+  P.car = c; P.form = FORM.car;
+  P.pos.copy(c.group.position); P.vel.set(0, 0, 0);
+  P.yaw = c.yaw; P.pitch = -0.12; P.crouch = false; P.slideT = 0; P.adsT = 0; P.reloadUntil = 0; P.lookedAt = 0;
+  showViewmodel();
+  $('scope').classList.add('hidden'); $('ammo').classList.add('hidden'); $('flighthud').classList.remove('hidden');
+  playNoise(0.18, 420, 0.4);
+  startEngine();
+  sendState(true);
+}
+function exitAuto(dead) {
+  const c = P.car;
+  if (!c) return;
+  P.car = null; P.form = FORM.ground;
+  const p = c.group.position.clone(), f = fwdOf(c.yaw), side = c.dims[0] / 2 + 0.6, end = c.dims[2] / 2 + 0.6;
+  if (dead) bigBoom(p, 1.1);
+  parkAuto(c, dead);
+  stopEngine();
+  $('ammo').classList.remove('hidden'); $('flighthud').classList.add('hidden');
+  if (dead) return;
+  // Out of the driver's door, else the other side, the back or the front; failing all that, onto the roof.
+  const spots = [[f.z * side, -f.x * side], [-f.z * side, f.x * side], [-f.x * end, -f.z * end], [f.x * end, f.z * end]].map(([x, z]) => [p.x + x, p.z + z]);
+  const s = spots.map(([x, z]) => [x, groundBelow(x, p.y + 0.5, z) + 0.02, z]).find(([x, y, z]) => freeAt(x, y, z, 1.8));
+  if (s) P.pos.set(...s); else P.pos.set(p.x, p.y + c.dims[1] + 0.1, p.z);
+  P.vel.set(0, 0, 0); P.viewY = P.pos.y; P.pitch = 0;
+  showViewmodel();
+  playNoise(0.18, 420, 0.4);
+  sendState(true);
+}
+// WASD drives, SPACE is the handbrake. The camera swings in behind the car by itself unless you move the mouse.
+function updateAuto(dt, now, canMove) {
+  const c = P.car;
+  colIgnore = c.box;
+  const thr = canMove ? (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0) : 0;
+  const steer = canMove ? (keys.has('KeyA') ? 1 : 0) - (keys.has('KeyD') ? 1 : 0) : 0;
+  const hand = canMove && keys.has('Space');
+  driveCar(c, P.pos, thr, steer, hand, canMove ? dt : 0);
+  // The sea drags at the wheels, and too far out the car won't go any further.
+  const wade = offCoast(P.pos.x, P.pos.z);
+  if (wade > 2) { c.speed = damp(c.speed, 0, Math.min(6, wade * 0.25), dt); if (wade > 26) { const k = 1 - (wade - 26) / Math.hypot(P.pos.x, P.pos.z); P.pos.x *= k; P.pos.z *= k; c.group.position.copy(P.pos); } }
+  if (c.impact > 8) { P.shake = Math.max(P.shake, Math.min(1, c.impact / 25)); playNoise(0.3, 260, 0.5); emit(P.pos.clone().add(new V3(0, 0.6, 0)).addScaledVector(fwdOf(c.yaw), c.dims[2] / 2), new V3(0, 1, 0), 'metal', 18); }
+  P.vel.copy(c.vel); P.grounded = true; c.tyaw = c.yaw;
+  vehContacts(c, thr, now);
+  poseAuto(c); vehBox(c);
+  // Lean: the body rolls out of corners and pitches with the throttle.
+  const f = fwdOf(c.yaw), slip = c.vel.x * f.z - c.vel.z * f.x;
+  c.roll = damp(c.roll || 0, clamp(c.steer * c.speed * 0.006, -0.05, 0.05), 6, dt); c.squat = damp(c.squat || 0, clamp(thr * 0.018 - (hand ? 0.02 : 0), -0.03, 0.03), 5, dt);
+  c.group.rotation.set(c.squat, c.yaw, c.roll, 'YXZ');
+  if (Math.abs(slip) > 4 && Math.random() < 0.5) emit(P.pos.clone().addScaledVector(f, -1.4).setY(P.pos.y + 0.1), new V3(0, 1, 0), 'dust', 2);
+  // Chase camera.
+  if (now - (P.lookedAt || 0) > 1400 && Math.abs(c.speed) > 2) {
+    const want = c.yaw, d = Math.atan2(Math.sin(want - P.yaw), Math.cos(want - P.yaw));
+    P.yaw += d * (1 - Math.exp(-3 * dt)); P.pitch = damp(P.pitch, -0.12, 2, dt);
+  }
+  P.pitch = clamp(P.pitch, -0.7, 0.4);
+  const aim = fwdOf(P.yaw, P.pitch), top = P.pos.clone().setY(P.pos.y + c.dims[1] + 0.35), back = 6.2 + Math.abs(c.speed) * 0.035;
+  let reach = back;
+  for (let d = 1.6; d <= back; d += 0.4) { const q = top.clone().addScaledVector(aim, -d); if (q.y < 0.3 || !freeAt(q.x, q.y - 0.2, q.z, 0.4)) { reach = Math.max(2, d - 0.5); break; } }
+  c.reach = Math.min(reach, damp(c.reach ?? reach, reach, 5, dt));
+  camera.position.copy(top).addScaledVector(aim, -c.reach); camera.position.y += (back - c.reach) * 0.22;
+  camera.lookAt(camera.position.clone().addScaledVector(aim, 50));
+  const fov = 72 + Math.min(18, Math.abs(c.speed) * 0.45), sh = P.shake * 0.03;
+  P.shake = damp(P.shake, 0, 3, dt);
+  camera.rotation.x += rand(-sh, sh); camera.rotation.y += rand(-sh, sh);
+  if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = damp(camera.fov, fov, 4, dt); camera.updateProjectionMatrix(); }
+  colIgnore = null;
+  tuneEngine(c, thr, Math.abs(slip) > 3.5 || (hand && Math.abs(c.speed) > 5));
+  setText('flighthud', `${c.name}   ${Math.round(Math.abs(c.speed) * 3.6)} km/h   SPACE handbrake   H horn   [E] GET OUT`);
+}
+// Each frame: put down cars whose driver has gone, skip drawing far ones, and offer the one you're standing by.
+function updateAutos() {
+  if (!autos.length) return;
+  for (const c of autos) {
+    if (c.driver !== null && c.driver !== myId && remotes.get(c.driver)?.auto !== c) parkAuto(c, false);
+    c.group.visible = c.group.position.distanceToSquared(camera.position) < 210 * 210;
+  }
+  if (!isBr() || !P.alive || P.car) return;
+  const c = P.brPlane ? null : autoNear();
+  $('flighthud').classList.toggle('hidden', !c);
+  if (c) setText('flighthud', `PRESS  E  TO DRIVE THE ${c.name}`);
+}
+// ---- Engine note: two detuned saws through a low-pass, with made-up gears, and a tyre squeal ----
+function startEngine() {
+  stopEngine();
+  if (!AC) return;
+  const a = AC.createOscillator(), b = AC.createOscillator(), f = AC.createBiquadFilter(), g = AC.createGain(), n = AC.createBufferSource(), nf = AC.createBiquadFilter(), ng = AC.createGain();
+  a.type = 'sawtooth'; b.type = 'square'; f.type = 'lowpass'; f.frequency.value = 300; f.Q.value = 2; g.gain.value = 0;
+  n.buffer = noiseBuf; n.loop = true; nf.type = 'bandpass'; nf.frequency.value = 1900; nf.Q.value = 6; ng.gain.value = 0;
+  a.connect(f); b.connect(f); f.connect(g); g.connect(master); n.connect(nf); nf.connect(ng); ng.connect(master);
+  a.start(); b.start(); n.start();
+  engine = { a, b, f, g, n, ng };
+}
+function stopEngine() {
+  if (!engine) return;
+  for (const o of [engine.a, engine.b, engine.n]) o.stop();
+  engine.g.disconnect(); engine.ng.disconnect(); engine = null;
+}
+function tuneEngine(c, thr, skid) {
+  if (!engine) return;
+  const v = Math.abs(c.speed), gear = Math.min(5, Math.floor(v / 8)), rev = clamp((v - gear * 8) / 8, 0, 1), hz = 34 + (gear ? 26 : 8) + rev * 46 + (thr ? 6 : 0), t = AC.currentTime;
+  engine.a.frequency.setTargetAtTime(hz, t, 0.06); engine.b.frequency.setTargetAtTime(hz * 0.503, t, 0.06);
+  engine.f.frequency.setTargetAtTime(220 + rev * 500 + (thr ? 380 : 0), t, 0.08); engine.g.gain.setTargetAtTime(pointerLocked ? (thr ? 0.13 : 0.07) : 0, t, 0.08);
+  engine.ng.gain.setTargetAtTime(skid && pointerLocked ? 0.12 : 0, t, 0.05);
+}
+function honk() {
+  if (!AC) return;
+  for (const hz of [370, 466]) { const o = AC.createOscillator(), g = AC.createGain(); o.type = 'square'; o.frequency.value = hz; g.gain.setValueAtTime(0.05, AC.currentTime); g.gain.setTargetAtTime(0, AC.currentTime + 0.3, 0.03); o.connect(g); g.connect(master); o.start(); o.stop(AC.currentTime + 0.6); }
 }
 
 /* ========================== VEHICLE WARFARE ========================== */
@@ -5623,6 +5846,7 @@ function vehGround(v, pos, dt) {
 // a buggy that rams another at speed (over 9 m/s, about 32 km/h) wrecks it. `thr` is the throttle, so a tank pushing into a buggy it
 // is stopped against still crushes it.
 function crushCheck(v, pos, thr, form, p, yaw) {
+  if (v.auto && Math.abs(v.speed) < 3.5) return null; // a car creeping along just nudges people
   const tank = v.kind === 'tank', speed = Math.abs(v.speed), dims = v.dims;
   if (form !== FORM.ground && form !== FORM.car) return null;
   const pts = form === FORM.ground ? [[p.x, p.z]] : footprintPts(p, yaw, CAR.dims), margin = form === FORM.ground ? 0.55 : 0.75;
@@ -5633,9 +5857,10 @@ function crushCheck(v, pos, thr, form, p, yaw) {
   }
   if (ahead === null) return null;
   const pushing = thr !== 0 && Math.sign(ahead) === Math.sign(thr);
+  if (form === FORM.ground && v.auto) return { dmg: Math.min(250, Math.round(speed * 13)), w: 'roadkill' };
   if (form === FORM.ground) return speed > 1.5 || (tank && pushing) ? { dmg: 250, w: 'roadkill' } : null;
   if (tank) return speed > 0.8 || pushing ? { dmg: 250, w: 'crush' } : null;
-  if (speed > 9 && Math.sign(ahead) === Math.sign(v.speed)) return { dmg: 250, w: 'ram', bounce: true };
+  if (speed > 9 && Math.sign(ahead) === Math.sign(v.speed)) return { dmg: v.auto ? Math.round(speed * 3) : 250, w: 'ram', bounce: true };
   return null;
 }
 // How far a blast at `src` is from a target: from the hull's surface for a ground machine, the middle otherwise.
@@ -5742,7 +5967,7 @@ function clearAllVeh() {
   for (const rp of remotes.values()) dropVeh(rp, false);
   for (const w of wrecks) w.g.parent?.remove(w.g);
   wrecks.length = 0;
-  for (const v of [...vehicles]) removeVeh(v, false);
+  for (const v of [...vehicles]) if (v.auto) vehicles.splice(vehicles.indexOf(v), 1); else removeVeh(v, false);
   clearMissiles();
 }
 
@@ -5780,6 +6005,7 @@ function setupVehSpawn() {
 }
 // Your machine goes: blown up (a wreck stays a moment) or just put away.
 function clearMyVeh(dead) {
+  if (P.car?.auto) exitAuto(dead);
   for (const v of [P.tank?.own ? P.tank : null, P.car]) {
     if (!v) continue;
     if (dead) bigBoom(v.group.position, 1.2);
@@ -5805,7 +6031,7 @@ function vehAim(v, dt, now, back, up) {
 // Buggy handling, shared by you and the bots: throttle, brakes, the handbrake (SPACE) to slide the tail out,
 // grip that pulls the slide straight, and steering that needs speed to bite.
 function driveCar(c, pos, thr, steer, brake, dt) {
-  const S = CAR, sp = c.speed;
+  const S = c.tune || CAR, sp = c.speed;
   if (brake) c.speed = damp(c.speed, 0, 2.2, dt);
   else if (thr > 0) c.speed += (sp < -0.5 ? S.brake : S.accel * thr * (1 - Math.max(0, sp) / S.speed)) * dt;
   else if (thr < 0) c.speed -= (sp > 0.5 ? S.brake : S.accel * 0.8 * (1 - Math.max(0, -sp) / S.back)) * dt;
@@ -5823,7 +6049,7 @@ function driveCar(c, pos, thr, steer, brake, dt) {
   else if (vehFits(c, pos.x, pos.y, nz, c.yaw)) { pos.z = nz; c.vel.x *= -0.2; c.speed *= 0.8; }
   else { c.impact = Math.abs(c.speed); c.speed *= -0.25; c.vel.multiplyScalar(-0.25); }
   pos.y = vehGround(c, pos, dt);
-  c.spin += c.speed * dt / 0.5;
+  c.spin += c.speed * dt / (c.r || 0.5);
   c.group.position.copy(pos);
 }
 // Tank handling for the bots (your own tank uses updateTank): tracks turn it on the spot.
@@ -6371,8 +6597,6 @@ Object.assign(LocalMatch.prototype, {
 });
 
 // ---- Red Mesa: the Vehicle Warfare map ----
-MATDEFS.rock_red = { color: 0xa45f3d, rough: 1, surf: 'sand' };
-MATDEFS.rock_tan = { color: 0xc08a5c, rough: 1, surf: 'sand' };
 // A desert highway through a crossroads town, red mesas to hide behind, and an airbase at each end
 // where that side's ground machines roll out of the parking spots and its aircraft come in overhead.
 MAPS.mesa = {
@@ -6410,12 +6634,12 @@ MAPS.mesa = {
     b.box(64, 0, -9.5, 0.35, 7, 0.35, 'steel'); b.box(64, 7, -9.5, 3.4, 1.8, 0.3, 'paint_red');
     // Mesas: red rock in tiers with boulders round the foot. Aircraft fly into these.
     const mesa = (x, z, w, d, h) => {
-      b.box(x, 0, z, w, h * 0.55, d, 'rock_red');
-      b.box(x + (r() - 0.5) * w * 0.12, h * 0.55, z + (r() - 0.5) * d * 0.12, w * 0.8, h * 0.3, d * 0.82, 'rock_tan');
-      b.box(x + (r() - 0.5) * w * 0.2, h * 0.85, z + (r() - 0.5) * d * 0.2, w * 0.55, h * 0.15, d * 0.6, 'rock_red');
+      b.cliff(x, 0, z, w, h * 0.55, d, 'rock_red');
+      b.cliff(x + (r() - 0.5) * w * 0.12, h * 0.55, z + (r() - 0.5) * d * 0.12, w * 0.8, h * 0.3, d * 0.82, 'rock_tan');
+      b.cliff(x + (r() - 0.5) * w * 0.2, h * 0.85, z + (r() - 0.5) * d * 0.2, w * 0.55, h * 0.15, d * 0.6, 'rock_red');
       for (let i = 0; i < 7; i++) {
         const a = r() * Math.PI * 2, s = 2 + r() * 3.5;
-        b.box(x + Math.cos(a) * (w / 2 + s * 0.3), 0, z + Math.sin(a) * (d / 2 + s * 0.3), s, s * 0.7, s * 1.2, 'rock_red');
+        b.cliff(x + Math.cos(a) * (w / 2 + s * 0.3), 0, z + Math.sin(a) * (d / 2 + s * 0.3), s, s * 0.7, s * 1.2, 'rock_red');
       }
     };
     for (const m of [[-110, 95, 46, 36, 26], [-70, -125, 40, 52, 22], [45, 140, 54, 34, 30], [115, -105, 44, 40, 24], [105, 85, 32, 30, 18],
@@ -6423,7 +6647,7 @@ MAPS.mesa = {
     // Mesas on the horizon, out of reach.
     for (let i = 0; i < 26; i++) {
       const a = i / 26 * Math.PI * 2 + r() * 0.2, R = 330 + r() * 130, w = 40 + r() * 70, h = 25 + r() * 55;
-      b.box(Math.cos(a) * R, 0, Math.sin(a) * R, w, h, w * (0.6 + r() * 0.6), r() < 0.5 ? 'rock_red' : 'rock_tan', { collide: false, ray: false });
+      b.cliff(Math.cos(a) * R, 0, Math.sin(a) * R, w, h, w * (0.6 + r() * 0.6), r() < 0.5 ? 'rock_red' : 'rock_tan', { collide: false, ray: false });
     }
     // Two airbases: concrete apron with the parking spots, hangars, a control tower, fuel tanks, a runway
     // behind, and a sandbag line along the front with a wide gap where the highway comes in.
@@ -6454,7 +6678,7 @@ MAPS.mesa = {
       const x = (r() * 2 - 1) * (H - 12), z = (r() * 2 - 1) * (H - 12), s = 1.4 + r() * 3;
       if (Math.abs(z) < 16 || Math.abs(x) < 12 || Math.abs(x) > 142 || (Math.abs(x) < 62 && Math.abs(z) < 56)) continue;
       if (b.colliders.some((c) => x + s > c.min.x && x - s < c.max.x && z + s > c.min.z && z - s < c.max.z)) continue;
-      b.box(x, 0, z, s, s * (0.5 + r() * 0.5), s * (0.8 + r() * 0.6), r() < 0.6 ? 'rock_red' : 'rock_tan');
+      b.cliff(x, 0, z, s, s * (0.5 + r() * 0.5), s * (0.8 + r() * 0.6), r() < 0.6 ? 'rock_red' : 'rock_tan');
     }
   },
 };
@@ -6573,7 +6797,7 @@ function refreshLoadoutViews() {
   refreshRoleViews();
 }
 
-// D-Day and battle royale each have their own map, which no other mode uses.
+// D-Day, battle royale and Vehicle Warfare have maps of their own, which no other mode uses (battle royale has four).
 const mapFits = (mp, mode) => (mp.dday ? 'dday' : mp.mode || null) === (MODES[mode]?.map ? mode : null);
 function renderLobby(prev) {
   if (!room) return;
@@ -6655,6 +6879,7 @@ function applyGo(m) {
   buildObjectives();
   clearDday();
   clearBr();
+  resetAutos();
   // Online D-Day, battle royale and Vehicle Warfare: the host's game runs the bots.
   botDirector = !offline && (match.mode === 'dday' || match.mode === 'br' || match.mode === 'veh') && room?.hostId === myId ? new HostBots() : null;
   $('killfeed').innerHTML = '';
@@ -7064,7 +7289,9 @@ addEventListener('keydown', (e) => {
     if (e.code === 'Space') { e.preventDefault(); deployNow(); }
     return;
   }
-  if (e.code === 'KeyE' && isDday()) { if (P.tank) exitTank(false); else { const k = tankNear(); if (k) enterTank(k); } }
+  if (P.car?.auto) { if (e.code === 'KeyE') exitAuto(false); if (e.code === 'KeyH') honk(); if (e.code === 'Space') e.preventDefault(); return; }
+  if (e.code === 'KeyE' && isBr()) { const c = autoNear(); if (c) enterAuto(c); }
+  else if (e.code === 'KeyE' && isDday()) { if (P.tank) exitTank(false); else { const k = tankNear(); if (k) enterTank(k); } }
   else if (e.code === 'KeyR') startReload(now);
   else if (e.code === 'Digit1') swapTo(0, now);
   else if (e.code === 'Digit2') swapTo(1, now);
@@ -7094,7 +7321,7 @@ addEventListener('wheel', (e) => { if (pointerLocked && P.alive && P.weapons.len
 addEventListener('mousemove', (e) => {
   if (!pointerLocked || !P.alive) return;
   const sens = 0.0022 * settings.sens * (camera.fov / settings.fov);
-  P.yaw -= e.movementX * sens;
+  P.yaw -= e.movementX * sens; P.lookedAt = performance.now();
   P.pitch = clamp(P.pitch - e.movementY * sens, -1.5, 1.5);
   P.swayX = clamp(P.swayX - e.movementX * 0.00012, -0.03, 0.03);
   P.swayY = clamp(P.swayY + e.movementY * 0.00012, -0.03, 0.03);
@@ -7162,8 +7389,7 @@ function renderOffline() {
   const maps = $('offMaps');
   maps.innerHTML = '';
   const dday = settings.offMode === 'dday', own = MODES[settings.offMode]?.map;
-  if (own) settings.offMap = own;
-  else if (!MAPS[settings.offMap] || !mapFits(MAPS[settings.offMap], settings.offMode)) settings.offMap = 'harbor';
+  if (!MAPS[settings.offMap] || !mapFits(MAPS[settings.offMap], settings.offMode)) settings.offMap = own || 'harbor';
   for (const [key, mp] of Object.entries(MAPS)) {
     if (!mapFits(mp, settings.offMode)) continue;
     const el = document.createElement('button');
@@ -7199,7 +7425,7 @@ $('btnOffStart').onclick = () => {
   for (const id of [...remotes.keys()]) removeRemote(id);
   room = null;
   const mode = MODES[settings.offMode] ? settings.offMode : 'ffa';
-  offline = new LocalMatch({ map: MODES[mode].map || settings.offMap, mode, bots: mode === 'dday' ? 0 : mode === 'br' ? BR.size - 1 : mode === 'veh' ? VEH_SIZE - 1 : settings.offBots, role: mode === 'veh' ? settings.vehKind : settings.ddayRole, diff: settings.offDiff, name: playerName(), loadout: P.loadout, char: settings.char });
+  offline = new LocalMatch({ map: mapFits(MAPS[settings.offMap] || {}, mode) ? settings.offMap : MODES[mode].map || 'harbor', mode, bots: mode === 'dday' ? 0 : mode === 'br' ? BR.size - 1 : mode === 'veh' ? VEH_SIZE - 1 : settings.offBots, role: mode === 'veh' ? settings.vehKind : settings.ddayRole, diff: settings.offDiff, name: playerName(), loadout: P.loadout, char: settings.char });
   offline.begin();
 };
 
@@ -7224,7 +7450,7 @@ function frame(now) {
   if (ui === 'hud' && match) {
     const canMove = serverNow() >= match.startAt && pointerLocked && !nukeState?.boomed;
     if (P.alive && curW() && P.car) {
-      updateCar(dt, now, canMove);
+      if (P.car.auto) updateAuto(dt, now, canMove); else updateCar(dt, now, canMove);
       sendState(false);
     } else if (P.alive && curW() && P.tank) {
       if (P.tank.own) updateVehTank(dt, now, canMove); else updateTank(dt, now, canMove);
@@ -7268,16 +7494,21 @@ function frame(now) {
   updateObjectives(now);
   updateGrenades(dt);
   updateVeh(dt, now);
+  updateAutos();
   updateParticles(dt);
   updateTracers(dt);
+  updateLod();
   sky.position.copy(camera.position);
-  if (shadowFollow) {
+  // On the big maps the shadows are redrawn every other frame.
+  renderer.shadowMap.autoUpdate = !shadowFollow;
+  if (shadowFollow && (shadowTick = !shadowTick)) {
+    renderer.shadowMap.needsUpdate = true;
     // Centred a little ahead of the view, snapped to a coarse grid so shadows don't crawl as you move.
-    const look = camera.getWorldDirection(_sunLook).setY(0).normalize().multiplyScalar(60).add(camera.position);
+    const look = camera.getWorldDirection(_sunLook).setY(0).normalize().multiplyScalar(55).add(camera.position);
     const sx = Math.round(look.x / 8) * 8, sz = Math.round(look.z / 8) * 8;
     sun.target.position.set(sx, 0, sz);
     sun.position.set(sx + sunOffset.x, sunOffset.y, sz + sunOffset.z);
-  } else sun.target.position.set(0, 0, 0);
+  } else if (!shadowFollow) sun.target.position.set(0, 0, 0);
   const showVm = ui === 'hud' && P.alive && vmRoot.visible;
   sky.material.uniforms.uTime.value = wetTime.value = now / 1000;
   if (rain.visible) rain.update(now / 1000, camera.position);

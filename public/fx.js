@@ -27,8 +27,40 @@ void main(){
   gl_FragColor = vec4(texture2D(tAdd, vUv).rgb + c / 16.0, 1.0);
 }`;
 
+// Contact shading: how closed-in each pixel is, worked out from the depth buffer at half size.
+const AO = `
+uniform sampler2D tDepth; uniform vec2 uTexel, uNF, uTan; uniform float uTime; varying vec2 vUv;
+float vz(vec2 uv){ float d = texture2D(tDepth, uv).x; return uNF.x * uNF.y / (uNF.y - d * (uNF.y - uNF.x)); }
+vec3 vp(vec2 uv){ uv = (floor(uv / uTexel + 0.25) + 0.5) * uTexel; float z = vz(uv); return vec3((uv * 2.0 - 1.0) * uTan * z, -z); }
+float h(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+void main(){
+  vec3 p = vp(vUv); float z = -p.z;
+  if (z > 130.0) { gl_FragColor = vec4(1.0, z, 0.0, 1.0); return; }
+  vec3 r = vp(vUv + vec2(uTexel.x, 0.0)), l = vp(vUv - vec2(uTexel.x, 0.0)), t = vp(vUv + vec2(0.0, uTexel.y)), b = vp(vUv - vec2(0.0, uTexel.y));
+  vec3 dx = abs(r.z - p.z) < abs(p.z - l.z) ? r - p : p - l, dy = abs(t.z - p.z) < abs(p.z - b.z) ? t - p : p - b;
+  vec3 n = normalize(cross(dx, dy));
+  float rot = h(gl_FragCoord.xy) * 6.2832, occ = 0.0;
+  for (int i = 0; i < 14; i++) {
+    float k = (float(i) + 0.5) / 14.0, a = rot + float(i) * 2.39996, rad = mix(0.12, 1.7, k * k);
+    vec2 uv = vUv + vec2(cos(a), sin(a)) * rad / (uTan * z * 2.0);
+    vec3 v = vp(uv) - p; float d2 = dot(v, v);
+    occ += max(0.0, dot(v, n) - 0.02 - z * 0.0012) / (d2 + 0.12) * smoothstep(rad * 2.4 + 0.3, rad * 0.8, sqrt(d2)) * (0.35 + rad);
+  }
+  gl_FragColor = vec4(mix(clamp(1.0 - occ * 0.17, 0.0, 1.0), 1.0, smoothstep(70.0, 130.0, z)), z, 0.0, 1.0);
+}`;
+const AOBLUR = `
+uniform sampler2D tSrc; uniform vec2 uTexel; varying vec2 vUv;
+void main(){
+  vec2 c = texture2D(tSrc, vUv).rg; float s = 0.0, w = 0.0;
+  for (int y = -2; y < 2; y++) for (int x = -2; x < 2; x++) {
+    vec2 q = texture2D(tSrc, vUv + (vec2(x, y) + 0.5) * uTexel).rg; float k = exp(-abs(q.g - c.g) * 6.0 / (0.2 + c.g * 0.05)) + 1e-4;
+    s += q.r * k; w += k;
+  }
+  gl_FragColor = vec4(s / w, c.g, 0.0, 1.0);
+}`;
+
 const FINAL = `
-uniform sampler2D tScene, tBloom;
+uniform sampler2D tScene, tBloom, tAo, tDepth; uniform vec2 uPx; uniform float uVm;
 uniform vec2 uSunUv; uniform vec3 uSunCol;
 uniform float uRays, uSunOn, uAspect, uTime, uExposure, uBloom, uHurt, uLowHp, uAds;
 varying vec2 vUv;
@@ -66,8 +98,14 @@ vec3 flare(vec2 uv, float vis){
 void main(){
   vec2 c = vUv - 0.5;
   float r2 = dot(c, c) * 2.0;                       // 0 centre .. 1 corner
-  vec2 off = c * r2 * (0.0035 + uHurt * 0.012);     // lens fringing, stronger when hit
+  vec2 off = c * r2 * (0.0008 + uHurt * 0.012);     // lens fringing, stronger when hit
   vec3 col = vec3(texture2D(tScene, vUv + off).r, texture2D(tScene, vUv).g, texture2D(tScene, vUv - off).b);
+  // a little sharpening, held back where the picture is already high contrast
+  vec3 nb = texture2D(tScene, vUv + vec2(uPx.x, 0.0)).rgb + texture2D(tScene, vUv - vec2(uPx.x, 0.0)).rgb + texture2D(tScene, vUv + vec2(0.0, uPx.y)).rgb + texture2D(tScene, vUv - vec2(0.0, uPx.y)).rgb;
+  vec3 dt = col - nb * 0.25; float lc = luma(col);
+  col = max(vec3(0.0), col + clamp(dt * 0.55, -0.12 * lc - 0.004, 0.12 * lc + 0.004));
+  float gunHere = uVm * (1.0 - step(0.9999, texture2D(tDepth, vUv).x));
+  col *= mix(vec3(1.0), pow(vec3(max(texture2D(tAo, vUv).r, 0.02)), vec3(1.15, 1.0, 0.92)), 1.0 - gunHere);
   vec3 bloom = texture2D(tBloom, vUv).rgb;
   col += bloom * uBloom;
   if (uRays > 0.0) {
@@ -83,17 +121,17 @@ void main(){
   col = aces(col * uExposure / 0.6);
   // grade: cool shadows, warm highlights, a gentle S-curve
   float l = luma(col);
-  col *= mix(vec3(0.84, 1.0, 1.12), vec3(1.07, 1.0, 0.90), smoothstep(0.03, 0.6, l));
-  col = mix(col, col * col * (3.0 - 2.0 * col), 0.38);
+  col *= mix(vec3(0.91, 1.0, 1.07), vec3(1.04, 1.0, 0.95), smoothstep(0.03, 0.6, l));
+  col = mix(col, col * col * (3.0 - 2.0 * col), 0.3);
   l = luma(col);
-  col = mix(vec3(l), col, 1.12 * (1.0 - 0.6 * uLowHp));
+  col = mix(vec3(l), col, 1.17 * (1.0 - 0.6 * uLowHp));
   float vr = smoothstep(0.15 - uAds * 0.08, 1.05, r2);
-  col *= 1.0 - (0.42 + uAds * 0.22 + uLowHp * 0.3) * vr * vr * (3.0 - 2.0 * vr);
+  col *= 1.0 - (0.24 + uAds * 0.3 + uLowHp * 0.3) * vr * vr * (3.0 - 2.0 * vr);
   col = toSRGB(clamp(col, 0.0, 1.0));
   // film grain (less in the highlights) and a dither against banding in the sky
   vec2 seed = gl_FragCoord.xy + fract(uTime * vec2(7.31, 3.17)) * vec2(311.7, 173.3);
   float g = hash(seed) + hash(seed + 57.3) - 1.0;
-  col += g * 0.022 * mix(1.0, 0.3, smoothstep(0.25, 0.9, luma(col)));
+  col += g * 0.011 * mix(1.0, 0.3, smoothstep(0.25, 0.9, luma(col)));
   col += (hash(gl_FragCoord.xy * 1.37 + 11.0) - 0.5) / 255.0;
   gl_FragColor = vec4(col, 1.0);
 }`;
@@ -109,13 +147,16 @@ export function createPost(renderer) {
   const shader = (frag, uniforms) => new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: frag, uniforms, depthTest: false, depthWrite: false, toneMapped: false });
   const down = shader(DOWN, { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uPre: { value: 0 } });
   const up = shader(UP, { tSrc: { value: null }, tAdd: { value: null }, uTexel: { value: new THREE.Vector2() } });
+  const ao = shader(AO, { tDepth: { value: null }, uTexel: { value: new THREE.Vector2() }, uNF: { value: new THREE.Vector2() }, uTan: { value: new THREE.Vector2() }, uTime: { value: 0 } });
+  const aoBlur = shader(AOBLUR, { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() } });
   const fin = shader(FINAL, {
+    tAo: { value: null }, tDepth: { value: null }, uPx: { value: new THREE.Vector2() }, uVm: { value: 0 },
     tScene: { value: null }, tBloom: { value: null }, uSunUv: { value: new THREE.Vector2() }, uSunCol: { value: new THREE.Color(1, 1, 1) },
     uRays: { value: 0 }, uSunOn: { value: 0 }, uAspect: { value: 1 }, uTime: { value: 0 }, uExposure: { value: 1 }, uBloom: { value: 0.5 },
     uHurt: { value: 0 }, uLowHp: { value: 0 }, uAds: { value: 0 },
   });
   const MIPS = 5;
-  let rt = null, downs = [], ups = [], scale = 1;
+  let rt = null, aoA = null, aoB = null, downs = [], ups = [], scale = 1;
   const size = new THREE.Vector2(), _v = new THREE.Vector3(), _d = new THREE.Vector3();
   const half = (w, h) => new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, depthBuffer: false });
   function setSize() {
@@ -123,8 +164,11 @@ export function createPost(renderer) {
     // The HDR target is capped at about 2.3 megapixels so Retina screens stay fast.
     const k = Math.min(1, Math.sqrt(2.3e6 / (size.x * size.y))) * scale;
     const w = Math.max(2, Math.round(size.x * k)), h = Math.max(2, Math.round(size.y * k));
-    for (const t of [rt, ...downs, ...ups]) if (t) t.dispose();
-    rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4 });
+    if (rt) rt.depthTexture.dispose();
+    for (const t of [rt, aoA, aoB, ...downs, ...ups]) if (t) t.dispose();
+    rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(w, h, THREE.UnsignedIntType) });
+    aoA = half(w >> 1, h >> 1); aoB = half(w >> 1, h >> 1);
+    fin.uniforms.uPx.value.set(1 / w, 1 / h);
     downs = []; ups = [];
     for (let i = 0; i < MIPS; i++) {
       const mw = Math.max(2, w >> (i + 1)), mh = Math.max(2, h >> (i + 1));
@@ -150,6 +194,14 @@ export function createPost(renderer) {
       renderer.setRenderTarget(rt);
       renderer.clear();
       renderer.render(scene, camera);
+      // Before the gun is drawn over it, the depth of the world gives the contact shading.
+      const th = Math.tan(camera.fov * Math.PI / 360) / camera.zoom;
+      ao.uniforms.tDepth.value = rt.depthTexture; ao.uniforms.uTexel.value.set(1 / rt.width, 1 / rt.height);
+      ao.uniforms.uNF.value.set(camera.near, camera.far); ao.uniforms.uTan.value.set(th * camera.aspect, th);
+      pass(ao, aoA);
+      aoBlur.uniforms.tSrc.value = aoA.texture; aoBlur.uniforms.uTexel.value.set(1 / aoA.width, 1 / aoA.height);
+      pass(aoBlur, aoB);
+      renderer.setRenderTarget(rt);
       if (vmScene) { renderer.clearDepth(); renderer.render(vmScene, vmCamera); }
       let src = rt;
       for (let i = 0; i < MIPS; i++) {
@@ -167,7 +219,7 @@ export function createPost(renderer) {
         src = ups[i];
       }
       const u = fin.uniforms;
-      u.tScene.value = rt.texture; u.tBloom.value = src.texture;
+      u.tScene.value = rt.texture; u.tBloom.value = src.texture; u.tAo.value = aoB.texture; u.tDepth.value = rt.depthTexture; u.uVm.value = vmScene ? 1 : 0;
       u.uTime.value = st.time; u.uExposure.value = renderer.toneMappingExposure;
       u.uHurt.value = st.hurt; u.uLowHp.value = st.lowHp; u.uAds.value = st.ads;
       u.uSunCol.value.copy(st.sunCol);
@@ -180,6 +232,20 @@ export function createPost(renderer) {
     },
   };
 }
+
+// Haze glows toward the sun and thins out with height.
+THREE.ShaderChunk.fog_fragment = `
+#ifdef USE_FOG
+  float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
+  vec3 hazeCol = fogColor;
+  #if defined(STANDARD) && NUM_DIR_LIGHTS > 0
+    vec3 hazeV = -normalize(vViewPosition);
+    float hazeS = max(dot(hazeV, directionalLights[0].direction), 0.0), hazeY = cameraPosition.y - (vec4(vViewPosition, 0.0) * viewMatrix).y;
+    hazeCol += directionalLights[0].color * (pow(hazeS, 5.0) * 0.045 + pow(hazeS, 24.0) * 0.06);
+    fogFactor *= mix(1.0, 0.72, smoothstep(5.0, 70.0, hazeY));
+  #endif
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, hazeCol, fogFactor);
+#endif`;
 
 /* ------------------------------- sky ------------------------------- */
 
@@ -197,21 +263,33 @@ uniform vec3 top, bottom, ground, sunDir, sunCol; uniform float uTime, uCloud, u
 float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y); }
-float fbm(vec2 p){ float a = 0.5, v = 0.0; for (int i = 0; i < 5; i++) { v += a * vn(p); p = p * 2.03 + vec2(17.0, 9.0); a *= 0.5; } return v; }
+float fbm(vec2 p){ float a = 0.5, v = 0.0; for (int i = 0; i < 6; i++) { v += a * vn(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p + vec2(17.0, 9.0); a *= 0.5; } return v; }
 void main(){
   vec3 d = normalize(vP);
-  vec3 col = mix(bottom, top, pow(clamp(d.y * 1.4 + 0.08, 0.0, 1.0), 0.6));
-  float sd = max(dot(d, sunDir), 0.0);
-  col += sunCol * (pow(sd, 8.0) * 0.10 + pow(sd, 64.0) * 0.30);
+  float up = clamp(d.y, 0.0, 1.0), sd = max(dot(d, sunDir), 0.0), low = 1.0 - smoothstep(0.05, 0.55, sunDir.y), night = 1.0 - smoothstep(0.02, 0.12, dot(top, vec3(0.33)));
+  vec3 col = mix(bottom, top, pow(clamp(d.y * 1.25 + 0.06, 0.0, 1.0), 0.52));
+  // glow round the sun, spreading along the horizon when it's low
+  col += sunCol * (pow(sd, 6.0) * 0.10 + pow(sd, 48.0) * 0.28) * (1.0 - night * 0.75);
+  col += sunCol * low * (1.0 - night) * pow(1.0 - up, 7.0) * pow(0.5 + 0.5 * dot(normalize(d.xz + 1e-4), normalize(sunDir.xz + 1e-4)), 2.0) * 0.30;
+  if (night > 0.0 && d.y > 0.0) {
+    vec2 sp = d.xz / (d.y + 0.4) * 130.0, ic = floor(sp); float st = h21(ic);
+    col += vec3(0.9, 0.95, 1.1) * night * step(0.985, st) * smoothstep(0.45, 0.05, length(fract(sp) - 0.5)) * (0.5 + 0.5 * sin(uTime * 2.0 + st * 900.0)) * up * 1.2;
+  }
   float cover = 0.0;
   if (d.y > 0.0) {
-    vec2 uv = d.xz / (d.y + 0.12) * 1.2 + uTime * vec2(0.006, 0.002);
-    float n = fbm(uv);
-    cover = smoothstep(1.0 - uCloud, 1.28 - uCloud, n) * smoothstep(0.0, 0.16, d.y) * 0.92;
-    float lit = clamp(0.55 + (n - fbm(uv + sunDir.xz * 0.14)) * 3.2, 0.0, 1.0);
-    vec3 cc = mix(mix(bottom, top, 0.4) * 0.6, mix(bottom * 1.3, sunCol * 1.1, 0.35), lit);
-    cc += sunCol * pow(sd, 14.0) * 0.5;
-    col = mix(col, cc, cover);
+    // high streaky cirrus
+    vec2 cu = d.xz / (d.y + 0.22) + uTime * vec2(0.002, 0.001);
+    float ci = smoothstep(0.48, 0.85, fbm(cu * vec2(0.7, 3.2) + fbm(cu * 1.3) * 1.4)) * smoothstep(0.02, 0.3, d.y) * uCloud;
+    col = mix(col, mix(bottom * 1.05, sunCol, 0.35) * (1.0 - night * 0.8), ci * 0.45);
+    // billowing cloud, thicker below and lit from the sun's side
+    vec2 uv = d.xz / (d.y + 0.10) * 0.95 + uTime * vec2(0.006, 0.002);
+    uv += (vec2(vn(uv * 1.7), vn(uv * 1.7 + 31.0)) - 0.5) * 0.5;
+    float n = fbm(uv), dn = smoothstep(1.02 - uCloud * 0.9, 1.34 - uCloud * 0.9, n + 0.18);
+    cover = dn * smoothstep(0.015, 0.14, d.y);
+    float lit = clamp(0.5 + (n - fbm(uv + normalize(sunDir.xz + 1e-4) * 0.16)) * 3.4, 0.0, 1.0);
+    vec3 shade = mix(bottom, top, 0.55) * 0.62, bright = mix(bottom * 1.22, sunCol * 1.12, 0.45) * (1.0 - night * 0.8);
+    vec3 cc = mix(shade, bright, lit * (1.0 - dn * 0.35)) + sunCol * (1.0 - night) * (pow(sd, 10.0) * 0.55 * (1.0 - dn) + pow(sd, 3.0) * 0.08);
+    col = mix(col, cc, cover * 0.94);
   }
   // the sun disc is far brighter than white, so it blooms and flares
   col += sunCol * smoothstep(0.9993, 0.9997, sd) * 30.0 * (1.0 - cover) * (1.0 - uEnv);
